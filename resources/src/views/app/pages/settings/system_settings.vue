@@ -3544,6 +3544,7 @@ export default {
         { id: 'table_stock_alert', labelKey: 'StockAlert' },
         { id: 'table_top_selling_products', labelKey: 'Top_Selling_Products' },
         { id: 'table_recent_sales', labelKey: 'Recent_Sales' },
+        { id: 'table_today_due_customers', labelKey: 'Dashboard_Today_Due_Customers', label: "Today's Due Customers" },
       ],
       dashboardSectionOrderList: [],
       // Invoice format options for POS printing

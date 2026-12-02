@@ -17,11 +17,13 @@ use App\Models\SaleDetail;
 use App\Models\SaleReturn;
 use App\Models\UserWarehouse;
 use App\Models\Warehouse;
+use App\Services\CustomerCreditService;
 use App\Traits\CalculatesCogsAndAverageCost;
 use Carbon\Carbon;
 use DB;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
@@ -62,6 +64,8 @@ class DashboardController extends Controller
         
         // Stock Value: Only warehouse filter (no date range)
         $stock_value = $this->StockValue($warehouse_id, $array_warehouses_id);
+        $today_due_date = Carbon::today(config('app.timezone'))->toDateString();
+        $today_due_customers = $this->TodaysDueCustomers($warehouse_id, $array_warehouses_id);
 
         return response()->json([
             'warehouses' => $warehouses,
@@ -77,8 +81,95 @@ class DashboardController extends Controller
             'daily_sale_returns' => $daily_sales_and_returns['returns'],
             'daily_purchases' => $daily_purchases_and_returns['purchases'],
             'daily_purchase_returns' => $daily_purchases_and_returns['returns'],
+            'today_due_date' => $today_due_date,
+            'today_due_customers' => $today_due_customers,
         ]);
 
+    }
+
+    public function TodaysDueCustomers($warehouse_id, array $array_warehouses_id): array
+    {
+        if (! Schema::hasColumn('sales', 'credit_due_date')) {
+            return [];
+        }
+
+        $user = Auth::user();
+        $view_records = $user->hasRecordView();
+        $today = Carbon::today(config('app.timezone'))->toDateString();
+        $creditService = app(CustomerCreditService::class);
+        $warehouseId = (int) $warehouse_id;
+
+        $sales = Sale::with(['client:id,name,phone,code', 'warehouse:id,name'])
+            ->whereNull('deleted_at')
+            ->whereNotNull('credit_due_date')
+            ->whereDate('credit_due_date', '=', $today)
+            ->whereNotIn('statut', ['cancelled', 'canceled', 'voided'])
+            ->whereRaw('(GrandTotal - paid_amount) > 0.009')
+            ->when(! $view_records, fn ($query) => $query->where('user_id', $user->id))
+            ->when(
+                $warehouseId !== 0,
+                fn ($query) => $query->where('warehouse_id', $warehouseId),
+                fn ($query) => $query->whereIn('warehouse_id', $array_warehouses_id)
+            )
+            ->orderByDesc('id')
+            ->get([
+                'id',
+                'Ref',
+                'date',
+                'client_id',
+                'warehouse_id',
+                'GrandTotal',
+                'paid_amount',
+                'payment_statut',
+                'credit_due_date',
+                'statut',
+            ]);
+
+        $grouped = [];
+
+        foreach ($sales as $sale) {
+            $outstanding = $creditService->outstandingForSale($sale);
+            if ($outstanding <= 0.009) {
+                continue;
+            }
+
+            $clientId = (int) $sale->client_id;
+            if (! isset($grouped[$clientId])) {
+                $grouped[$clientId] = [
+                    'client_id' => $clientId,
+                    'customer_name' => $sale->client?->name ?: 'Walk-in Customer',
+                    'code' => $sale->client?->code ?: '',
+                    'phone' => $sale->client?->phone ?: '-',
+                    'due_date' => $today,
+                    'invoices_count' => 0,
+                    'invoices' => [],
+                    'invoice_total' => 0.0,
+                    'paid_amount' => 0.0,
+                    'due_balance' => 0.0,
+                ];
+            }
+
+            $grouped[$clientId]['invoices_count']++;
+            $grouped[$clientId]['invoices'][] = [
+                'id' => (int) $sale->id,
+                'reference' => (string) $sale->Ref,
+                'due_amount' => round($outstanding, 2),
+            ];
+            $grouped[$clientId]['invoice_total'] = round($grouped[$clientId]['invoice_total'] + (float) $sale->GrandTotal, 2);
+            $grouped[$clientId]['paid_amount'] = round($grouped[$clientId]['paid_amount'] + (float) $sale->paid_amount, 2);
+            $grouped[$clientId]['due_balance'] = round($grouped[$clientId]['due_balance'] + $outstanding, 2);
+        }
+
+        return collect($grouped)
+            ->sort(function (array $a, array $b) {
+                if ($a['due_balance'] === $b['due_balance']) {
+                    return strcasecmp($a['customer_name'], $b['customer_name']);
+                }
+
+                return $b['due_balance'] <=> $a['due_balance'];
+            })
+            ->values()
+            ->all();
     }
 
     private function DailySalesAndReturns($warehouse_id, array $array_warehouses_id, $from = null, $to = null): array

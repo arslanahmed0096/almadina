@@ -519,6 +519,97 @@
             </div>
           </b-col>
         </b-row>
+
+        <!-- Table: Today's Due Customers -->
+        <b-row v-else-if="sectionId === 'table_today_due_customers'" :key="sectionId" class="mb-3">
+          <b-col cols="12">
+            <div class="table-card">
+              <div class="table-card-header flex-wrap">
+                <div>
+                  <h4 class="table-card-title">Today's Due Customers</h4>
+                  <small class="text-muted">Due Date: {{ todayDueDate }}</small>
+                </div>
+                <div class="d-flex align-items-center flex-wrap" style="gap: 0.75rem;">
+                  <span v-if="todayDueCustomers.length" class="badge badge-warning px-2 py-1">
+                    {{ todayDueCustomers.length }} {{ todayDueCustomers.length === 1 ? 'Customer' : 'Customers' }} ·
+                    Due: {{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersTotal, 2) }}
+                  </span>
+                  <router-link to="/app/sales/list?credit_status=due_today" class="table-card-link">
+                    {{ $t('View') }} {{ $t('All') }} <lucide-icon name="arrow-right" />
+                  </router-link>
+                </div>
+              </div>
+              <div class="dashboard-transaction-table-wrap">
+                <table class="table table-hover dashboard-transaction-table mb-0">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Phone</th>
+                      <th>Invoices Due Today</th>
+                      <th>Due Date</th>
+                      <th class="text-right">Invoice Total</th>
+                      <th class="text-right">Paid</th>
+                      <th class="text-right">Today's Due Balance</th>
+                      <th class="text-center">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="customer in todayDueCustomers" :key="customer.client_id">
+                      <td>
+                        <div class="font-weight-semibold">{{ customer.customer_name }}</div>
+                        <small v-if="customer.code" class="text-muted">{{ customer.code }}</small>
+                      </td>
+                      <td class="text-nowrap">{{ customer.phone }}</td>
+                      <td>
+                        <div class="d-flex flex-wrap" style="gap: 0.35rem;">
+                          <a
+                            v-for="inv in customer.invoices"
+                            :key="inv.id"
+                            :href="'/app/sales/detail/' + inv.id"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="badge badge-outline-primary text-decoration-none"
+                            :title="'View invoice ' + inv.reference"
+                          >{{ inv.reference }}</a>
+                        </div>
+                      </td>
+                      <td class="text-nowrap">
+                        <span class="badge badge-outline-warning">{{ customer.due_date }}</span>
+                      </td>
+                      <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, customer.invoice_total, 2) }}</td>
+                      <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, customer.paid_amount, 2) }}</td>
+                      <td class="text-right text-nowrap font-weight-bold text-danger">
+                        {{ formatPriceWithSymbol(currentUser && currentUser.currency, customer.due_balance, 2) }}
+                      </td>
+                      <td class="text-center">
+                        <a
+                          :href="'/app/People/customers/' + customer.client_id + '/details'"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="btn btn-sm btn-outline-primary dashboard-detail-icon"
+                          title="View customer details"
+                          aria-label="View customer details"
+                        ><lucide-icon name="eye" /></a>
+                      </td>
+                    </tr>
+                    <tr v-if="!todayDueCustomers.length">
+                      <td colspan="8" class="text-center text-muted py-4">No customers with a due balance today.</td>
+                    </tr>
+                  </tbody>
+                  <tfoot v-if="todayDueCustomers.length">
+                    <tr class="font-weight-bold bg-light">
+                      <td colspan="4">Total ({{ todayDueCustomers.length }} {{ todayDueCustomers.length === 1 ? 'Customer' : 'Customers' }})</td>
+                      <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersInvoiceTotal, 2) }}</td>
+                      <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersPaidTotal, 2) }}</td>
+                      <td class="text-right text-nowrap text-danger">{{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersTotal, 2) }}</td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          </b-col>
+        </b-row>
       </template>
 
       <!-- Mobile: bottom tab bar (fixed; desktop hidden via CSS) -->
@@ -592,6 +683,8 @@ export default {
       dailySaleReturns: [],
       dailyPurchases: [],
       dailyPurchaseReturns: [],
+      todayDueDate: moment().format("YYYY-MM-DD"),
+      todayDueCustomers: [],
       warehouses: [],
       warehouse_id: "",
       stock_alerts: [],
@@ -694,8 +787,21 @@ export default {
         "chart_top_customers",
         "table_stock_alert",
         "table_top_selling_products",
-        "table_recent_sales"
+        "table_recent_sales",
+        "table_today_due_customers"
       ];
+    },
+
+    todayDueCustomersTotal() {
+      return this.todayDueCustomers.reduce((sum, row) => sum + (Number(row.due_balance) || 0), 0);
+    },
+
+    todayDueCustomersInvoiceTotal() {
+      return this.todayDueCustomers.reduce((sum, row) => sum + (Number(row.invoice_total) || 0), 0);
+    },
+
+    todayDueCustomersPaidTotal() {
+      return this.todayDueCustomers.reduce((sum, row) => sum + (Number(row.paid_amount) || 0), 0);
     },
 
     // Ordered list of section ids for display (saved order + any new sections appended)
@@ -843,6 +949,8 @@ export default {
           this.dailySaleReturns = Array.isArray(response.data.daily_sale_returns) ? response.data.daily_sale_returns : [];
           this.dailyPurchases = Array.isArray(response.data.daily_purchases) ? response.data.daily_purchases : [];
           this.dailyPurchaseReturns = Array.isArray(response.data.daily_purchase_returns) ? response.data.daily_purchase_returns : [];
+          this.todayDueDate = response.data.today_due_date || moment().format("YYYY-MM-DD");
+          this.todayDueCustomers = Array.isArray(response.data.today_due_customers) ? response.data.today_due_customers : [];
 
           // Process Sales by Payment data (filtered by date and warehouse)
           if (response.data.sales_by_payment && Array.isArray(response.data.sales_by_payment)) {
