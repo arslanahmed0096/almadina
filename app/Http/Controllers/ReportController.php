@@ -7,6 +7,7 @@ use App\Exports\SupplierAgingExport;
 use App\Exports\SupplierStatementExport;
 use App\Exports\SupplierYearComparisonExport;
 use App\Services\Reports\BranchYearComparisonService;
+use App\Services\Reports\CustomerReportService;
 use App\Services\Reports\SupplierAgingReportService;
 use App\Services\Reports\SupplierYearComparisonService;
 use Illuminate\Support\Facades\Schema;
@@ -108,82 +109,32 @@ class ReportController extends BaseController
 
     public function Client_Report(request $request)
     {
+        $user = $request->user('api') ?? Auth::user();
+        $this->authorizeForUser($user, 'Reports_customers', Client::class);
 
-        $this->authorizeForUser($request->user('api'), 'Reports_customers', Client::class);
+        /** @var CustomerReportService $service */
+        $service = app(CustomerReportService::class);
+        $result = $service->customerSummary($user, $request->all());
 
-        // How many items do you want to display.
-        $perPage = $request->limit;
-        $pageStart = \Request::get('page', 1);
-        // Start displaying items from this number;
-        $offSet = ($pageStart * $perPage) - $perPage;
-        $order = $request->SortField;
-        $dir = $request->SortType;
-        $data = [];
-
-        $clients = Client::where('deleted_at', '=', null)
-        // Search With Multiple Param
-            ->where(function ($query) use ($request) {
-                return $query->when($request->filled('search'), function ($query) use ($request) {
-                    return $query->where('name', 'LIKE', "%{$request->search}%")
-                        ->orWhere('code', 'LIKE', "%{$request->search}%")
-                        ->orWhere('phone', 'LIKE', "%{$request->search}%");
-                });
-            });
-
-        $totalRows = $clients->count();
-        if ($perPage == '-1') {
-            $perPage = $totalRows;
-        }
-        $clients = $clients->offset($offSet)
-            ->limit($perPage)
-            ->orderBy($order, $dir)
-            ->get();
-
-        foreach ($clients as $client) {
-            $item['total_sales'] = DB::table('sales')
-                ->where('deleted_at', '=', null)
-                ->where('client_id', $client->id)
-                ->count();
-
-            $item['total_amount'] = DB::table('sales')
-                ->where('deleted_at', '=', null)
-                ->where('statut', 'completed')
-                ->where('client_id', $client->id)
-                ->sum('GrandTotal');
-
-            $item['total_paid'] = DB::table('sales')
-                ->where('deleted_at', '=', null)
-                ->where('statut', 'completed')
-                ->where('client_id', $client->id)
-                ->sum('paid_amount');
-
-            $item['due'] = $item['total_amount'] - $item['total_paid'];
-
-            $item['total_amount_return'] = DB::table('sale_returns')
-                ->where('deleted_at', '=', null)
-                ->where('client_id', $client->id)
-                ->sum('GrandTotal');
-
-            $item['total_paid_return'] = DB::table('sale_returns')
-                ->where('sale_returns.deleted_at', '=', null)
-                ->where('sale_returns.client_id', $client->id)
-                ->sum('paid_amount');
-
-            $item['return_Due'] = $item['total_amount_return'] - $item['total_paid_return'];
-
-            $item['name'] = $client->name;
-            $item['phone'] = $client->phone;
-            $item['code'] = $client->code;
-            $item['id'] = $client->id;
-
-            $data[] = $item;
+        if ($request->boolean('include_options', true)) {
+            $options = $service->filterOptions($user);
+            $result['warehouses'] = $options['warehouses'];
+            $result['customers'] = $options['customers'];
+            $result['products'] = $options['products'];
         }
 
-        return response()->json([
-            'report' => $data,
-            'totalRows' => $totalRows,
-        ]);
+        return response()->json($result);
+    }
 
+    public function Client_Due_Breakdown(Request $request)
+    {
+        $user = $request->user('api') ?? Auth::user();
+        $this->authorizeForUser($user, 'Reports_customers', Client::class);
+
+        /** @var CustomerReportService $service */
+        $service = app(CustomerReportService::class);
+
+        return response()->json($service->dueBreakdown($user, $request->all()));
     }
 
     // ----------------- Customers Report By ID-----------------------\\

@@ -230,6 +230,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     // -------------------------- Reports ---------------------------
 
     Route::get('report/client', 'ReportController@Client_Report');
+    Route::get('report/client_due_breakdown', 'ReportController@Client_Due_Breakdown');
     Route::get('report/client/{id}', 'ReportController@Client_Report_detail');
     Route::get('report/client_sales', 'ReportController@Sales_Client');
     Route::get('report/client_payments', 'ReportController@Payments_Client');
