@@ -29,6 +29,7 @@ trait CalculatesCogsAndAverageCost
 
         // Keys (products actually sold in period)
         $soldKeys = SaleDetail::join('sales as s', 's.id', '=', 'sale_details.sale_id')
+            ->whereNull('s.deleted_at')
             ->where('s.statut', 'completed')
             ->when($warehouseId, fn ($q) => $q->where('s.warehouse_id', $warehouseId),
                 fn ($q) => $q->whereIn('s.warehouse_id', $warehouseIds))
@@ -56,6 +57,7 @@ trait CalculatesCogsAndAverageCost
 
         // Sales qty in period per key
         $salesQty = SaleDetail::join('sales as s', 's.id', '=', 'sale_details.sale_id')
+            ->whereNull('s.deleted_at')
             ->where('s.statut', 'completed')
             ->when($warehouseId, fn ($q) => $q->where('s.warehouse_id', $warehouseId),
                 fn ($q) => $q->whereIn('s.warehouse_id', $warehouseIds))
@@ -72,6 +74,7 @@ trait CalculatesCogsAndAverageCost
 
         // Sales qty before start (to burn FIFO layers)
         $salesBefore = SaleDetail::join('sales as s', 's.id', '=', 'sale_details.sale_id')
+            ->whereNull('s.deleted_at')
             ->where('s.statut', 'completed')
             ->when($warehouseId, fn ($q) => $q->where('s.warehouse_id', $warehouseId),
                 fn ($q) => $q->whereIn('s.warehouse_id', $warehouseIds))
@@ -88,6 +91,7 @@ trait CalculatesCogsAndAverageCost
 
         // Purchases (all time up to end) grouped and ordered (for FIFO)
         $purchases = PurchaseDetail::join('purchases as p', 'p.id', '=', 'purchase_details.purchase_id')
+            ->whereNull('p.deleted_at')
             ->where('p.statut', 'received')
             ->when($warehouseId, fn ($q) => $q->where('p.warehouse_id', $warehouseId),
                 fn ($q) => $q->whereIn('p.warehouse_id', $warehouseIds))
@@ -103,8 +107,13 @@ trait CalculatesCogsAndAverageCost
             ->get()
             ->groupBy(fn ($r) => $key($r->product_id, $r->product_variant_id));
 
-        // Average cost per key at end date (set-based)
+        // Average cost per key at end date (set-based).
+        // When filtering a single branch that receives transferred stock from a central warehouse
+        // (so it has no local purchases), also compute company-wide average cost as fallback.
         $avgCost = $this->averageCostBulk($productIds->all(), $variantIds->all(), $end, $warehouseId, $warehouseIds);
+        $globalAvgCost = $warehouseId
+            ? $this->averageCostBulk($productIds->all(), $variantIds->all(), $end, 0, [])
+            : [];
 
         // FIFO: iterate keys once with preloaded rows
         $totalFifo = 0.0;
@@ -120,7 +129,12 @@ trait CalculatesCogsAndAverageCost
             // ---- AVG ----
             $avg = (float) ($avgCost[$kstr] ?? 0);
 
-            // If there is no cost from purchases/adjustments, safely fall back to product.cost
+            // Fall back to company-wide purchase average cost (for branch stock transferred from main warehouse)
+            if ($avg <= 0 && ! empty($globalAvgCost[$kstr])) {
+                $avg = (float) $globalAvgCost[$kstr];
+            }
+
+            // If there is still no cost from purchases/adjustments, safely fall back to product.cost
             if ($avg <= 0 && isset($productCosts[$k->product_id])) {
                 $fallbackCost = (float) $productCosts[$k->product_id];
                 if ($fallbackCost > 0) {
@@ -197,9 +211,10 @@ trait CalculatesCogsAndAverageCost
 
         // Purchases up to end
         $pIn = PurchaseDetail::join('purchases as p', 'p.id', '=', 'purchase_details.purchase_id')
+            ->whereNull('p.deleted_at')
             ->where('p.statut', 'received')
             ->when($warehouseId, fn ($q) => $q->where('p.warehouse_id', $warehouseId),
-                fn ($q) => $q->whereIn('p.warehouse_id', $warehouseIds))
+                fn ($q) => ! empty($warehouseIds) ? $q->whereIn('p.warehouse_id', $warehouseIds) : $q)
             ->whereIn('purchase_details.product_id', $productIds)
             ->where('p.date', '<=', $end)
             ->select(
@@ -214,8 +229,9 @@ trait CalculatesCogsAndAverageCost
 
         // Adjustments up to end (valued at product.cost)
         $adj = AdjustmentDetail::join('adjustments as a', 'a.id', '=', 'adjustment_details.adjustment_id')
+            ->whereNull('a.deleted_at')
             ->when($warehouseId, fn ($q) => $q->where('a.warehouse_id', $warehouseId),
-                fn ($q) => $q->whereIn('a.warehouse_id', $warehouseIds))
+                fn ($q) => ! empty($warehouseIds) ? $q->whereIn('a.warehouse_id', $warehouseIds) : $q)
             ->whereIn('adjustment_details.product_id', $productIds)
             ->where('a.date', '<=', $end)
             ->leftJoin('products as pr', 'pr.id', '=', 'adjustment_details.product_id')

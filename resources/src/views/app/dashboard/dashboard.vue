@@ -13,28 +13,28 @@
         <template v-if="sectionId === 'header'">
           <div :key="'hdr-' + sectionId" class="dashboard-header mb-3">
             <div class="row align-items-center">
-              <div class="col-md-6 dashboard-header-titles">
+              <div class="col-lg-3 col-md-4 dashboard-header-titles">
                 <h2 class="mb-1 text-dark">{{ $t('dashboard') }}</h2>
                 <p class="welcome-text mb-0">{{ $t('Welcome_back_message', { username: currentUser.username }) }}</p>
               </div>
-              <div class="col-md-6 text-right dashboard-header-filters-col">
+              <div class="col-lg-9 col-md-8 text-right dashboard-header-filters-col">
                 <div class="dashboard-header-filters d-flex align-items-center justify-content-end gap-2 flex-wrap">
                   <div class="warehouse-filter">
                     <v-select
                       @input="Selected_Warehouse"
                       v-model="warehouse_id"
-                      :reduce="label => label.value"
+                      :reduce="option => option.value"
                       :placeholder="$t('Filter_by_warehouse')"
-                      :options="warehouses.map(w => ({label:w.name, value:w.id}))"
+                      :options="warehouseOptions"
                       :clearable="true"
                     >
                       <template v-slot:option="option">
-                        <lucide-icon class="mr-2" name="home" />
-                        {{ option.label }}
+                        <lucide-icon class="mr-2 warehouse-option-icon" name="home" />
+                        <span class="warehouse-option-label" :title="option.label">{{ option.label }}</span>
                       </template>
                       <template v-slot:selected-option="option">
-                        <lucide-icon class="mr-2" name="home" />
-                        {{ option ? option.label : $t('Filter_by_warehouse') }}
+                        <lucide-icon class="mr-2 warehouse-option-icon" name="home" />
+                        <span class="warehouse-selected-label" :title="option ? option.label : $t('Filter_by_warehouse')">{{ option ? option.label : $t('Filter_by_warehouse') }}</span>
                       </template>
                     </v-select>
                   </div>
@@ -54,6 +54,7 @@
                     <date-range-picker
                       v-model="dateRange"
                       :locale-data="locale"
+                      :ranges="datePickerRanges"
                       :autoApply="true"
                       :showDropdowns="true"
                       :opens="'left'"
@@ -184,11 +185,31 @@
                 </div>
                 <router-link to="/app/sales/list" class="btn btn-sm btn-outline-primary">View all</router-link>
               </div>
+              <div class="dashboard-card-search-bar">
+                <div class="dashboard-due-search-wrap w-100">
+                  <lucide-icon name="search" class="dashboard-due-search-icon" />
+                  <input
+                    v-model.trim="dailySalesSearch"
+                    type="text"
+                    class="form-control form-control-sm dashboard-due-search-input w-100"
+                    placeholder="Search sale ID, customer, salesman, amount..."
+                    aria-label="Search daily sales"
+                  />
+                  <button
+                    v-if="dailySalesSearch"
+                    type="button"
+                    class="dashboard-due-search-clear"
+                    title="Clear search"
+                    aria-label="Clear search"
+                    @click="dailySalesSearch = ''"
+                  >&times;</button>
+                </div>
+              </div>
               <div class="dashboard-transaction-table-wrap">
                 <table class="table table-hover dashboard-transaction-table mb-0">
                   <thead><tr><th>Sale ID</th><th>Customer</th><th>Salesman</th><th class="text-right">Total Amount</th><th class="text-center">Details</th></tr></thead>
                   <tbody>
-                    <tr v-for="sale in dailySales" :key="sale.id">
+                    <tr v-for="sale in filteredDailySales" :key="sale.id">
                       <td class="font-weight-semibold">{{ sale.reference }}</td>
                       <td>{{ sale.customer_name }}</td>
                       <td>{{ sale.salesman }}</td>
@@ -204,7 +225,12 @@
                         ><lucide-icon name="eye" /></a>
                       </td>
                     </tr>
-                    <tr v-if="!dailySales.length"><td colspan="5" class="text-center text-muted py-4">No sales found for this period.</td></tr>
+                    <tr v-if="!filteredDailySales.length">
+                      <td colspan="5" class="text-center text-muted py-4">
+                        <template v-if="dailySalesSearch">No matching sales found for "{{ dailySalesSearch }}".</template>
+                        <template v-else>No sales found for this period.</template>
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -524,7 +550,7 @@
         <b-row v-else-if="sectionId === 'table_today_due_customers'" :key="sectionId" class="mb-3">
           <b-col cols="12">
             <div class="table-card">
-              <div class="table-card-header flex-wrap">
+              <div class="table-card-header flex-wrap" style="gap: 0.75rem;">
                 <div>
                   <h4 class="table-card-title">
                     {{ periodMode === 'daily' ? "Today's Due Customers" : ("Customer Due Balance · " + summaryPeriodLabel) }}
@@ -532,8 +558,26 @@
                   <small class="text-muted">Due Date: {{ todayDueDate }}</small>
                 </div>
                 <div class="d-flex align-items-center flex-wrap" style="gap: 0.75rem;">
-                  <span v-if="todayDueCustomers.length" class="badge badge-warning px-2 py-1">
-                    {{ todayDueCustomers.length }} {{ todayDueCustomers.length === 1 ? 'Customer' : 'Customers' }} ·
+                  <div class="dashboard-due-search-wrap">
+                    <lucide-icon name="search" class="dashboard-due-search-icon" />
+                    <input
+                      v-model.trim="todayDueSearch"
+                      type="text"
+                      class="form-control form-control-sm dashboard-due-search-input"
+                      placeholder="Search customer, code, phone, invoice..."
+                      aria-label="Search due customers"
+                    />
+                    <button
+                      v-if="todayDueSearch"
+                      type="button"
+                      class="dashboard-due-search-clear"
+                      title="Clear search"
+                      aria-label="Clear search"
+                      @click="todayDueSearch = ''"
+                    >&times;</button>
+                  </div>
+                  <span v-if="filteredTodayDueCustomers.length" class="badge badge-warning px-2 py-1">
+                    {{ filteredTodayDueCustomers.length }} {{ filteredTodayDueCustomers.length === 1 ? 'Customer' : 'Customers' }} ·
                     Due: {{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersTotal, 2) }}
                   </span>
                   <router-link
@@ -559,7 +603,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="customer in todayDueCustomers" :key="customer.client_id">
+                    <tr v-for="customer in filteredTodayDueCustomers" :key="customer.client_id">
                       <td>
                         <div class="font-weight-semibold">{{ customer.customer_name }}</div>
                         <small v-if="customer.code" class="text-muted">{{ customer.code }}</small>
@@ -603,15 +647,16 @@
                         ><lucide-icon name="eye" /></a>
                       </td>
                     </tr>
-                    <tr v-if="!todayDueCustomers.length">
+                    <tr v-if="!filteredTodayDueCustomers.length">
                       <td colspan="8" class="text-center text-muted py-4">
-                        {{ periodMode === 'daily' ? 'No customers with a due balance today.' : 'No customers with a due balance for this period.' }}
+                        <template v-if="todayDueSearch">No matching customers found for "{{ todayDueSearch }}".</template>
+                        <template v-else>{{ periodMode === 'daily' ? 'No customers with a due balance today.' : 'No customers with a due balance for this period.' }}</template>
                       </td>
                     </tr>
                   </tbody>
-                  <tfoot v-if="todayDueCustomers.length">
+                  <tfoot v-if="filteredTodayDueCustomers.length">
                     <tr class="font-weight-bold bg-light">
-                      <td colspan="4">Total ({{ todayDueCustomers.length }} {{ todayDueCustomers.length === 1 ? 'Customer' : 'Customers' }})</td>
+                      <td colspan="4">Total ({{ filteredTodayDueCustomers.length }} {{ filteredTodayDueCustomers.length === 1 ? 'Customer' : 'Customers' }})</td>
                       <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersInvoiceTotal, 2) }}</td>
                       <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersPaidTotal, 2) }}</td>
                       <td class="text-right text-nowrap text-danger">{{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersTotal, 2) }}</td>
@@ -693,13 +738,15 @@ export default {
 
       sales: [],
       dailySales: [],
+      dailySalesSearch: "",
       dailySaleReturns: [],
       dailyPurchases: [],
       dailyPurchaseReturns: [],
       todayDueDate: moment().format("YYYY-MM-DD"),
       todayDueCustomers: [],
+      todayDueSearch: "",
       warehouses: [],
-      warehouse_id: "",
+      warehouse_id: null,
       stock_alerts: [],
       report_today: {
         revenue: 0,
@@ -757,6 +804,13 @@ export default {
   computed: {
     ...mapGetters(["currentUserPermissions", "currentUser"]),
 
+    warehouseOptions() {
+      return (this.warehouses || []).map(w => ({
+        label: w.name,
+        value: Number(w.id)
+      }));
+    },
+
     columns_sales() {
       return [
         { label: this.$t("Reference"), field: "Ref", tdClass: "text-left", thClass: "text-left", sortable: false },
@@ -805,16 +859,57 @@ export default {
       ];
     },
 
+    filteredDailySales() {
+      const q = (this.dailySalesSearch || "").trim().toLowerCase();
+      if (!q) return this.dailySales;
+      return this.dailySales.filter(sale => {
+        const ref = String(sale.reference || "").toLowerCase();
+        const customer = String(sale.customer_name || "").toLowerCase();
+        const salesman = String(sale.salesman || "").toLowerCase();
+        const total = String(sale.total != null ? sale.total : "").toLowerCase();
+        return (
+          ref.includes(q) ||
+          customer.includes(q) ||
+          salesman.includes(q) ||
+          total.includes(q)
+        );
+      });
+    },
+
+    filteredTodayDueCustomers() {
+      const q = (this.todayDueSearch || "").trim().toLowerCase();
+      if (!q) return this.todayDueCustomers;
+      return this.todayDueCustomers.filter(customer => {
+        const name = String(customer.customer_name || "").toLowerCase();
+        const code = String(customer.code || "").toLowerCase();
+        const phone = String(customer.phone || "").toLowerCase();
+        const dueDates = (Array.isArray(customer.due_dates) && customer.due_dates.length
+          ? customer.due_dates
+          : [customer.due_date || ""]
+        ).join(" ").toLowerCase();
+        const invoiceRefs = Array.isArray(customer.invoices)
+          ? customer.invoices.map(inv => String(inv.reference || "")).join(" ").toLowerCase()
+          : "";
+        return (
+          name.includes(q) ||
+          code.includes(q) ||
+          phone.includes(q) ||
+          dueDates.includes(q) ||
+          invoiceRefs.includes(q)
+        );
+      });
+    },
+
     todayDueCustomersTotal() {
-      return this.todayDueCustomers.reduce((sum, row) => sum + (Number(row.due_balance) || 0), 0);
+      return this.filteredTodayDueCustomers.reduce((sum, row) => sum + (Number(row.due_balance) || 0), 0);
     },
 
     todayDueCustomersInvoiceTotal() {
-      return this.todayDueCustomers.reduce((sum, row) => sum + (Number(row.invoice_total) || 0), 0);
+      return this.filteredTodayDueCustomers.reduce((sum, row) => sum + (Number(row.invoice_total) || 0), 0);
     },
 
     todayDueCustomersPaidTotal() {
-      return this.todayDueCustomers.reduce((sum, row) => sum + (Number(row.paid_amount) || 0), 0);
+      return this.filteredTodayDueCustomers.reduce((sum, row) => sum + (Number(row.paid_amount) || 0), 0);
     },
 
     // Ordered list of section ids for display (saved order + any new sections appended)
@@ -854,6 +949,34 @@ export default {
       if (this.periodMode === "daily") return "Daily";
       if (this.periodMode === "monthly") return "Monthly";
       return "Selected Range";
+    },
+
+    datePickerRanges() {
+      const todayStart = moment().startOf("day").toDate();
+      const todayEnd = moment().endOf("day").toDate();
+      const yesterdayStart = moment().subtract(1, "day").startOf("day").toDate();
+      const yesterdayEnd = moment().subtract(1, "day").endOf("day").toDate();
+      const thisMonthStart = moment().startOf("month").toDate();
+      const thisMonthEnd = moment().endOf("month").toDate();
+      const lastMonthStart = moment().subtract(1, "month").startOf("month").toDate();
+      const lastMonthEnd = moment().subtract(1, "month").endOf("month").toDate();
+      const last3MonthsStart = moment().subtract(3, "months").startOf("day").toDate();
+      const last6MonthsStart = moment().subtract(6, "months").startOf("day").toDate();
+      const thisYearStart = moment().startOf("year").toDate();
+      const thisYearEnd = moment().endOf("year").toDate();
+      const lastYearStart = moment().subtract(1, "year").startOf("year").toDate();
+      const lastYearEnd = moment().subtract(1, "year").endOf("year").toDate();
+
+      return {
+        "Today": [todayStart, todayEnd],
+        "Yesterday": [yesterdayStart, yesterdayEnd],
+        "This Month": [thisMonthStart, thisMonthEnd],
+        "Last Month": [lastMonthStart, lastMonthEnd],
+        "Last 3 Months": [last3MonthsStart, todayEnd],
+        "Last 6 Months": [last6MonthsStart, todayEnd],
+        "This Year": [thisYearStart, thisYearEnd],
+        "Last Year": [lastYearStart, lastYearEnd]
+      };
     }
   },
   methods: {
@@ -891,28 +1014,24 @@ export default {
       const e = moment(this.dateRange.endDate);
       this.startDate = s.format("YYYY-MM-DD");
       this.endDate = e.format("YYYY-MM-DD");
-      this.periodMode = "custom";
+      const todayStr = moment().format("YYYY-MM-DD");
+      const monthStartStr = moment().startOf("month").format("YYYY-MM-DD");
+      const monthEndStr = moment().endOf("month").format("YYYY-MM-DD");
+      if (this.startDate === todayStr && this.endDate === todayStr) {
+        this.periodMode = "daily";
+      } else if (this.startDate === monthStartStr && (this.endDate === todayStr || this.endDate === monthEndStr)) {
+        this.periodMode = "monthly";
+      } else {
+        this.periodMode = "custom";
+      }
       this.all_dashboard_data();
     },
 
     get_data_loaded() {
       if (this.today_mode) {
         const end = moment().endOf("day");
-        let start = end.clone();
-        const range = this.defaultDateRange || "week";
-        if (range === "today") {
-          start = end.clone().startOf("day");
-          this.periodMode = "daily";
-        } else if (range === "week") {
-          start = end.clone().subtract(6, "days").startOf("day");
-          this.periodMode = "custom";
-        } else if (range === "month") {
-          start = moment().startOf("month");
-          this.periodMode = "monthly";
-        } else {
-          start = end.clone().startOf("day");
-          this.periodMode = "daily";
-        }
+        const start = end.clone().startOf("day");
+        this.periodMode = "daily";
         this.startDate = start.format("YYYY-MM-DD");
         this.endDate = end.format("YYYY-MM-DD");
         this.dateRange = { startDate: start.toDate(), endDate: end.toDate() };
@@ -920,7 +1039,7 @@ export default {
     },
 
     Selected_Warehouse(value) {
-      if (value === null) this.warehouse_id = "";
+      this.warehouse_id = value === null || value === undefined || value === "" ? null : Number(value);
       this.all_dashboard_data();
     },
 
@@ -928,8 +1047,15 @@ export default {
       // Show full-page loading spinner while fetching dashboard data
       this.loading = true;
       this.get_data_loaded();
+      const params = {
+        to: this.endDate,
+        from: this.startDate
+      };
+      if (this.warehouse_id !== null && this.warehouse_id !== "" && !isNaN(Number(this.warehouse_id))) {
+        params.warehouse_id = Number(this.warehouse_id);
+      }
       axios
-        .get(`/dashboard_data?warehouse_id=${this.warehouse_id}&to=${this.endDate}&from=${this.startDate}`)
+        .get("/dashboard_data", { params })
         .then(response => {
           this.today_mode = false;
           const responseData = response.data;
@@ -954,7 +1080,9 @@ export default {
             today_profit: Number(reportData.today_profit) || 0,
             today_invoices: Number(reportData.today_invoices) || 0,
           };
-          this.warehouses = response.data.warehouses;
+          this.warehouses = Array.isArray(response.data.warehouses)
+            ? response.data.warehouses.map(w => ({ ...w, id: Number(w.id) }))
+            : [];
           this.stock_alerts = response.data.report_dashboard.original.stock_alert;
           this.products = response.data.report_dashboard.original.products;
           this.sales = response.data.report_dashboard.original.last_sales;
@@ -1344,12 +1472,8 @@ export default {
         .get("get_Settings_data")
         .then(response => {
           const settings = (response.data && response.data.settings) || {};
-          const value = settings.default_dashboard_date_range;
-          if (value === "today" || value === "week" || value === "month") {
-            this.defaultDateRange = value;
-          } else {
-            this.defaultDateRange = "today";
-          }
+          // Always open Dashboard on Daily (Today) first
+          this.defaultDateRange = "today";
           // Apply dashboard widget order from System Settings
           const raw = settings.dashboard_section_order;
           let order = [];
@@ -1749,27 +1873,55 @@ onBeforeUnmount(() => {
 .warehouse-filter >>> .v-select .vs__selected-options {
   padding: 0 !important;
   margin: 0 !important;
-}
-
-.warehouse-filter >>> .v-select .vs__selected-options {
   display: flex;
   align-items: center;
   flex: 1;
+  flex-wrap: nowrap !important;
+  min-width: 0 !important;
+  overflow: hidden;
 }
 
 .warehouse-filter >>> .v-select .vs__selected-options .vs__selected {
   color: white !important;
   font-weight: 600 !important;
-  font-size: 0.95rem !important;
+  font-size: 0.9rem !important;
   margin: 0 !important;
   padding: 0 !important;
   background: transparent !important;
   border: none !important;
   display: flex;
   align-items: center;
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.warehouse-filter >>> .v-select.vs--single:not(.vs--open) .vs__selected + .vs__search {
+  width: 0 !important;
+  min-width: 0 !important;
+  flex: 0 0 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.warehouse-option-icon {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+}
+
+.warehouse-selected-label {
+  display: inline-block;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.warehouse-option-label {
+  white-space: normal;
+  line-height: 1.3;
+  text-align: left;
 }
 
 .warehouse-filter >>> .v-select .vs__selected-options .vs__selected i {
@@ -1789,16 +1941,18 @@ onBeforeUnmount(() => {
   border: none !important;
   height: auto !important;
   line-height: 1.5 !important;
+  min-width: 0;
 }
 
 .warehouse-filter >>> .v-select .vs__search::placeholder {
-  color: rgba(255, 255, 255, 0.7) !important;
+  color: rgba(255, 255, 255, 0.75) !important;
   font-weight: 600 !important;
 }
 
 .warehouse-filter >>> .v-select .vs__actions {
   padding: 0 !important;
   margin-left: 0.5rem;
+  flex-shrink: 0;
 }
 
 .warehouse-filter >>> .v-select .vs__clear {
@@ -1812,18 +1966,26 @@ onBeforeUnmount(() => {
 
 .warehouse-filter >>> .v-select .vs__dropdown-menu {
   z-index: 2056 !important;
+  background: #ffffff !important;
   border-radius: 8px !important;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16) !important;
   border: 1px solid #e0e6ed !important;
   margin-top: 0.5rem !important;
+  min-width: 100% !important;
+  width: max-content !important;
+  max-width: min(440px, 90vw) !important;
+  max-height: 320px !important;
+  overflow-y: auto !important;
+  text-align: left !important;
 }
 
 .warehouse-filter >>> .v-select .vs__dropdown-option {
-  padding: 0.75rem 1rem !important;
+  padding: 0.65rem 1rem !important;
   color: #1f2937 !important;
   font-size: 0.875rem !important;
   display: flex;
   align-items: center;
+  white-space: normal !important;
 }
 
 .warehouse-filter >>> .v-select .vs__dropdown-option--highlight {
@@ -2276,6 +2438,59 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 0;
+}
+
+.dashboard-card-search-bar {
+  padding: 0.65rem 1.25rem;
+  border-bottom: 1px solid #e0e6ed;
+  background: #f8fafc;
+}
+
+.dashboard-due-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 240px;
+}
+
+.dashboard-due-search-icon {
+  position: absolute;
+  left: 10px;
+  width: 14px;
+  height: 14px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.dashboard-due-search-input {
+  padding-left: 30px;
+  padding-right: 26px;
+  border-radius: 8px;
+  border: 1px solid #d1d5db;
+  font-size: 0.82rem;
+  height: 32px;
+  min-width: 240px;
+}
+
+.dashboard-due-search-input:focus {
+  border-color: #8B5CF6;
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.15);
+}
+
+.dashboard-due-search-clear {
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+.dashboard-due-search-clear:hover {
+  color: #475569;
 }
 
 .chart-card-legend {

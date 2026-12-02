@@ -34,17 +34,19 @@ class DashboardController extends Controller
     {
         $user_auth = auth()->user();
         if ($user_auth->is_all_warehouses) {
-            $array_warehouses_id = Warehouse::where('deleted_at', '=', null)->pluck('id')->toArray();
-            $warehouses = Warehouse::where('deleted_at', '=', null)->get(['id', 'name']);
+            $array_warehouses_id = Warehouse::whereNull('deleted_at')->pluck('id')->map(fn ($id) => (int) $id)->toArray();
+            $warehouses = Warehouse::whereNull('deleted_at')->orderBy('name')->get(['id', 'name']);
         } else {
-            $array_warehouses_id = UserWarehouse::where('user_id', $user_auth->id)->pluck('warehouse_id')->toArray();
-            $warehouses = Warehouse::where('deleted_at', '=', null)->whereIn('id', $array_warehouses_id)->get(['id', 'name']);
+            $array_warehouses_id = UserWarehouse::where('user_id', $user_auth->id)->pluck('warehouse_id')->map(fn ($id) => (int) $id)->toArray();
+            $warehouses = Warehouse::whereNull('deleted_at')->whereIn('id', $array_warehouses_id)->orderBy('name')->get(['id', 'name']);
         }
 
-        if (empty($request->warehouse_id)) {
-            $warehouse_id = 0;
+        $rawWarehouseId = $request->input('warehouse_id');
+        if ($rawWarehouseId !== null && $rawWarehouseId !== '' && is_numeric($rawWarehouseId) && (int) $rawWarehouseId > 0) {
+            $candidateWarehouseId = (int) $rawWarehouseId;
+            $warehouse_id = in_array($candidateWarehouseId, $array_warehouses_id, true) ? $candidateWarehouseId : 0;
         } else {
-            $warehouse_id = $request->warehouse_id;
+            $warehouse_id = 0;
         }
 
         // Sales & Purchases chart: use header date range + warehouse filter
@@ -217,7 +219,7 @@ class DashboardController extends Controller
                 fn ($query) => $query->whereIn('warehouse_id', $array_warehouses_id)
             )
             ->latest('id')
-            ->limit(20)
+            ->limit(200)
             ->get()
             ->map(function ($sale) {
                 $userName = trim(($sale->user?->firstname ?? '').' '.($sale->user?->lastname ?? ''));
@@ -529,6 +531,7 @@ class DashboardController extends Controller
 
         $products = SaleDetail::join('sales', 'sale_details.sale_id', '=', 'sales.id')
             ->join('products', 'sale_details.product_id', '=', 'products.id')
+            ->whereNull('sales.deleted_at')
             ->whereBetween('sale_details.date', [
                 Carbon::now()->startOfYear(),
                 Carbon::now()->endOfYear(),
@@ -572,6 +575,7 @@ class DashboardController extends Controller
         // top selling product this month
         $products = SaleDetail::join('sales', 'sale_details.sale_id', '=', 'sales.id')
             ->join('products', 'sale_details.product_id', '=', 'products.id')
+            ->whereNull('sales.deleted_at')
             ->whereBetween('sale_details.date', [
                 Carbon::now()->startOfMonth(),
                 Carbon::now()->endOfMonth(),
@@ -743,7 +747,7 @@ class DashboardController extends Controller
             })
             ->sum('GrandTotal');
 
-        $data['return_purchases'] = number_format($return_purchases_total, 2, '.', ',');
+        $data['return_purchases'] = (float) $return_purchases_total;
 
         // ------------------------- today invoices (count) --------
 
@@ -864,6 +868,7 @@ class DashboardController extends Controller
 
         // Get the sales counts
         $Payment_Sale = PaymentSale::with('sale')
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
@@ -873,11 +878,11 @@ class DashboardController extends Controller
             ->where(function ($query) use ($warehouse_id, $array_warehouses_id) {
                 if ($warehouse_id !== 0) {
                     return $query->whereHas('sale', function ($q) use ($warehouse_id) {
-                        $q->where('warehouse_id', $warehouse_id);
+                        $q->where('warehouse_id', $warehouse_id)->whereNull('deleted_at');
                     });
                 } else {
                     return $query->whereHas('sale', function ($q) use ($array_warehouses_id) {
-                        $q->whereIn('warehouse_id', $array_warehouses_id);
+                        $q->whereIn('warehouse_id', $array_warehouses_id)->whereNull('deleted_at');
                     });
 
                 }
@@ -891,6 +896,7 @@ class DashboardController extends Controller
             ->pluck('count', 'date');
 
         $Payment_Sale_Returns = PaymentSaleReturns::with('SaleReturn')
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
@@ -900,11 +906,11 @@ class DashboardController extends Controller
             ->where(function ($query) use ($warehouse_id, $array_warehouses_id) {
                 if ($warehouse_id !== 0) {
                     return $query->whereHas('SaleReturn', function ($q) use ($warehouse_id) {
-                        $q->where('warehouse_id', $warehouse_id);
+                        $q->where('warehouse_id', $warehouse_id)->whereNull('deleted_at');
                     });
                 } else {
                     return $query->whereHas('SaleReturn', function ($q) use ($array_warehouses_id) {
-                        $q->whereIn('warehouse_id', $array_warehouses_id);
+                        $q->whereIn('warehouse_id', $array_warehouses_id)->whereNull('deleted_at');
                     });
 
                 }
@@ -918,6 +924,7 @@ class DashboardController extends Controller
             ->pluck('count', 'date');
 
         $Payment_Purchases = PaymentPurchase::with('purchase')
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
@@ -927,11 +934,11 @@ class DashboardController extends Controller
             ->where(function ($query) use ($warehouse_id, $array_warehouses_id) {
                 if ($warehouse_id !== 0) {
                     return $query->whereHas('purchase', function ($q) use ($warehouse_id) {
-                        $q->where('warehouse_id', $warehouse_id);
+                        $q->where('warehouse_id', $warehouse_id)->whereNull('deleted_at');
                     });
                 } else {
                     return $query->whereHas('purchase', function ($q) use ($array_warehouses_id) {
-                        $q->whereIn('warehouse_id', $array_warehouses_id);
+                        $q->whereIn('warehouse_id', $array_warehouses_id)->whereNull('deleted_at');
                     });
 
                 }
@@ -945,6 +952,7 @@ class DashboardController extends Controller
             ->pluck('count', 'date');
 
         $Payment_Purchase_Returns = PaymentPurchaseReturns::with('PurchaseReturn')
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
@@ -954,11 +962,11 @@ class DashboardController extends Controller
             ->where(function ($query) use ($warehouse_id, $array_warehouses_id) {
                 if ($warehouse_id !== 0) {
                     return $query->whereHas('PurchaseReturn', function ($q) use ($warehouse_id) {
-                        $q->where('warehouse_id', $warehouse_id);
+                        $q->where('warehouse_id', $warehouse_id)->whereNull('deleted_at');
                     });
                 } else {
                     return $query->whereHas('PurchaseReturn', function ($q) use ($array_warehouses_id) {
-                        $q->whereIn('warehouse_id', $array_warehouses_id);
+                        $q->whereIn('warehouse_id', $array_warehouses_id)->whereNull('deleted_at');
                     });
 
                 }
@@ -971,7 +979,8 @@ class DashboardController extends Controller
             ])
             ->pluck('count', 'date');
 
-        $Payment_Expense = Expense::whereBetween('date', [$start->toDateString(), $end->toDateString()])
+        $Payment_Expense = Expense::whereNull('deleted_at')
+            ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
                     return $query->where('user_id', '=', Auth::user()->id);
@@ -1074,6 +1083,7 @@ class DashboardController extends Controller
 
         // Get sales payments grouped by payment method
         $payments = PaymentSale::with('sale', 'payment_method')
+            ->whereNull('deleted_at')
             ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
