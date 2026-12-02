@@ -64,8 +64,13 @@ class DashboardController extends Controller
         
         // Stock Value: Only warehouse filter (no date range)
         $stock_value = $this->StockValue($warehouse_id, $array_warehouses_id);
-        $today_due_date = Carbon::today(config('app.timezone'))->toDateString();
-        $today_due_customers = $this->TodaysDueCustomers($warehouse_id, $array_warehouses_id);
+        $due_from = ! empty($request->from)
+            ? Carbon::parse($request->from)->toDateString()
+            : Carbon::today(config('app.timezone'))->toDateString();
+        $due_to = ! empty($request->to)
+            ? Carbon::parse($request->to)->toDateString()
+            : $due_from;
+        $today_due_customers = $this->TodaysDueCustomers($warehouse_id, $array_warehouses_id, $due_from, $due_to);
 
         return response()->json([
             'warehouses' => $warehouses,
@@ -81,13 +86,13 @@ class DashboardController extends Controller
             'daily_sale_returns' => $daily_sales_and_returns['returns'],
             'daily_purchases' => $daily_purchases_and_returns['purchases'],
             'daily_purchase_returns' => $daily_purchases_and_returns['returns'],
-            'today_due_date' => $today_due_date,
+            'today_due_date' => $due_from === $due_to ? $due_from : ($due_from.' to '.$due_to),
             'today_due_customers' => $today_due_customers,
         ]);
 
     }
 
-    public function TodaysDueCustomers($warehouse_id, array $array_warehouses_id): array
+    public function TodaysDueCustomers($warehouse_id, array $array_warehouses_id, $from = null, $to = null): array
     {
         if (! Schema::hasColumn('sales', 'credit_due_date')) {
             return [];
@@ -96,13 +101,20 @@ class DashboardController extends Controller
         $user = Auth::user();
         $view_records = $user->hasRecordView();
         $today = Carbon::today(config('app.timezone'))->toDateString();
+        $start = ! empty($from) ? Carbon::parse($from)->toDateString() : $today;
+        $end = ! empty($to) ? Carbon::parse($to)->toDateString() : $start;
+        if ($start > $end) {
+            [$start, $end] = [$end, $start];
+        }
+
         $creditService = app(CustomerCreditService::class);
         $warehouseId = (int) $warehouse_id;
 
         $sales = Sale::with(['client:id,name,phone,code', 'warehouse:id,name'])
             ->whereNull('deleted_at')
             ->whereNotNull('credit_due_date')
-            ->whereDate('credit_due_date', '=', $today)
+            ->whereDate('credit_due_date', '>=', $start)
+            ->whereDate('credit_due_date', '<=', $end)
             ->whereNotIn('statut', ['cancelled', 'canceled', 'voided'])
             ->whereRaw('(GrandTotal - paid_amount) > 0.009')
             ->when(! $view_records, fn ($query) => $query->where('user_id', $user->id))
@@ -111,6 +123,7 @@ class DashboardController extends Controller
                 fn ($query) => $query->where('warehouse_id', $warehouseId),
                 fn ($query) => $query->whereIn('warehouse_id', $array_warehouses_id)
             )
+            ->orderBy('credit_due_date', 'asc')
             ->orderByDesc('id')
             ->get([
                 'id',
@@ -133,6 +146,7 @@ class DashboardController extends Controller
                 continue;
             }
 
+            $saleDueDate = Carbon::parse($sale->credit_due_date)->toDateString();
             $clientId = (int) $sale->client_id;
             if (! isset($grouped[$clientId])) {
                 $grouped[$clientId] = [
@@ -140,7 +154,8 @@ class DashboardController extends Controller
                     'customer_name' => $sale->client?->name ?: 'Walk-in Customer',
                     'code' => $sale->client?->code ?: '',
                     'phone' => $sale->client?->phone ?: '-',
-                    'due_date' => $today,
+                    'due_date' => $saleDueDate,
+                    'due_dates' => [],
                     'invoices_count' => 0,
                     'invoices' => [],
                     'invoice_total' => 0.0,
@@ -149,10 +164,18 @@ class DashboardController extends Controller
                 ];
             }
 
+            if ($saleDueDate < $grouped[$clientId]['due_date']) {
+                $grouped[$clientId]['due_date'] = $saleDueDate;
+            }
+            if (! in_array($saleDueDate, $grouped[$clientId]['due_dates'], true)) {
+                $grouped[$clientId]['due_dates'][] = $saleDueDate;
+            }
+
             $grouped[$clientId]['invoices_count']++;
             $grouped[$clientId]['invoices'][] = [
                 'id' => (int) $sale->id,
                 'reference' => (string) $sale->Ref,
+                'due_date' => $saleDueDate,
                 'due_amount' => round($outstanding, 2),
             ];
             $grouped[$clientId]['invoice_total'] = round($grouped[$clientId]['invoice_total'] + (float) $sale->GrandTotal, 2);
@@ -161,6 +184,11 @@ class DashboardController extends Controller
         }
 
         return collect($grouped)
+            ->map(function (array $row) {
+                sort($row['due_dates']);
+
+                return $row;
+            })
             ->sort(function (array $a, array $b) {
                 if ($a['due_balance'] === $b['due_balance']) {
                     return strcasecmp($a['customer_name'], $b['customer_name']);

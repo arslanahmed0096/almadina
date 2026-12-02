@@ -520,13 +520,15 @@
           </b-col>
         </b-row>
 
-        <!-- Table: Today's Due Customers -->
+        <!-- Table: Customer Due Balance (filtered by dashboard date range) -->
         <b-row v-else-if="sectionId === 'table_today_due_customers'" :key="sectionId" class="mb-3">
           <b-col cols="12">
             <div class="table-card">
               <div class="table-card-header flex-wrap">
                 <div>
-                  <h4 class="table-card-title">Today's Due Customers</h4>
+                  <h4 class="table-card-title">
+                    {{ periodMode === 'daily' ? "Today's Due Customers" : ("Customer Due Balance · " + summaryPeriodLabel) }}
+                  </h4>
                   <small class="text-muted">Due Date: {{ todayDueDate }}</small>
                 </div>
                 <div class="d-flex align-items-center flex-wrap" style="gap: 0.75rem;">
@@ -534,7 +536,10 @@
                     {{ todayDueCustomers.length }} {{ todayDueCustomers.length === 1 ? 'Customer' : 'Customers' }} ·
                     Due: {{ formatPriceWithSymbol(currentUser && currentUser.currency, todayDueCustomersTotal, 2) }}
                   </span>
-                  <router-link to="/app/sales/list?credit_status=due_today" class="table-card-link">
+                  <router-link
+                    :to="periodMode === 'daily' ? '/app/sales/list?credit_status=due_today' : '/app/sales/list'"
+                    class="table-card-link"
+                  >
                     {{ $t('View') }} {{ $t('All') }} <lucide-icon name="arrow-right" />
                   </router-link>
                 </div>
@@ -545,11 +550,11 @@
                     <tr>
                       <th>Customer</th>
                       <th>Phone</th>
-                      <th>Invoices Due Today</th>
+                      <th>Invoices Due</th>
                       <th>Due Date</th>
                       <th class="text-right">Invoice Total</th>
                       <th class="text-right">Paid</th>
-                      <th class="text-right">Today's Due Balance</th>
+                      <th class="text-right">Due Balance</th>
                       <th class="text-center">Details</th>
                     </tr>
                   </thead>
@@ -569,12 +574,18 @@
                             target="_blank"
                             rel="noopener noreferrer"
                             class="badge badge-outline-primary text-decoration-none"
-                            :title="'View invoice ' + inv.reference"
+                            :title="'View invoice ' + inv.reference + (inv.due_date ? ' (Due: ' + inv.due_date + ')' : '')"
                           >{{ inv.reference }}</a>
                         </div>
                       </td>
                       <td class="text-nowrap">
-                        <span class="badge badge-outline-warning">{{ customer.due_date }}</span>
+                        <div class="d-flex flex-wrap" style="gap: 0.25rem;">
+                          <span
+                            v-for="d in (customer.due_dates && customer.due_dates.length ? customer.due_dates : [customer.due_date])"
+                            :key="d"
+                            class="badge badge-outline-warning"
+                          >{{ d }}</span>
+                        </div>
                       </td>
                       <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, customer.invoice_total, 2) }}</td>
                       <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, customer.paid_amount, 2) }}</td>
@@ -593,7 +604,9 @@
                       </td>
                     </tr>
                     <tr v-if="!todayDueCustomers.length">
-                      <td colspan="8" class="text-center text-muted py-4">No customers with a due balance today.</td>
+                      <td colspan="8" class="text-center text-muted py-4">
+                        {{ periodMode === 'daily' ? 'No customers with a due balance today.' : 'No customers with a due balance for this period.' }}
+                      </td>
                     </tr>
                   </tbody>
                   <tfoot v-if="todayDueCustomers.length">
@@ -949,7 +962,7 @@ export default {
           this.dailySaleReturns = Array.isArray(response.data.daily_sale_returns) ? response.data.daily_sale_returns : [];
           this.dailyPurchases = Array.isArray(response.data.daily_purchases) ? response.data.daily_purchases : [];
           this.dailyPurchaseReturns = Array.isArray(response.data.daily_purchase_returns) ? response.data.daily_purchase_returns : [];
-          this.todayDueDate = response.data.today_due_date || moment().format("YYYY-MM-DD");
+          this.todayDueDate = response.data.today_due_date || (this.startDate === this.endDate ? this.startDate : `${this.startDate} to ${this.endDate}`);
           this.todayDueCustomers = Array.isArray(response.data.today_due_customers) ? response.data.today_due_customers : [];
 
           // Process Sales by Payment data (filtered by date and warehouse)

@@ -220,6 +220,16 @@ class DashboardTodaysDueCustomersTest extends TestCase
         $branchOneRows = $controller->TodaysDueCustomers(1, [1, 2]);
         $this->assertCount(1, $branchOneRows);
         $this->assertSame(1, $branchOneRows[0]['client_id']);
+
+        // Date range filter (e.g. full year) includes Gamma Paid's unpaid invoices due on 2026-12-01 and 2026-12-03
+        $yearRows = $controller->TodaysDueCustomers(0, [1, 2], '2026-01-01', '2026-12-31');
+        $this->assertCount(3, $yearRows);
+        $gamma = collect($yearRows)->firstWhere('client_id', 3);
+        $this->assertNotNull($gamma);
+        $this->assertSame(1200.0, $gamma['due_balance']);
+        $this->assertSame(['2026-12-01', '2026-12-03'], $gamma['due_dates']);
+        $this->assertSame('2026-12-01', $gamma['due_date']);
+        $this->assertSame(2, $gamma['invoices_count']);
     }
 
     public function test_respects_user_record_view_permission(): void
