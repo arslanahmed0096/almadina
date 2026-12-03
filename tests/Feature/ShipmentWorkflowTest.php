@@ -131,7 +131,10 @@ class ShipmentWorkflowTest extends TestCase
 
         $state = $service->forSale($sale->fresh());
         $this->assertCount(1, $state['items']);
+        $this->assertSame([15000.0, 32500.0, 92000.0, 41000.0, 5000.0, 3500.0], array_column($state['delivered_items'], 'item_total'));
         $lastItem = $state['items'][0];
+        $this->assertSame(3500.0, (float) $lastItem['item_total']);
+        $this->assertSame(3500.0, (float) $lastItem['paid_amount']);
         $this->assertSame(0.0, (float) $lastItem['outstanding_amount']);
         $this->assertTrue($lastItem['eligible']);
         $this->assertSame('paid', $lastItem['eligibility_type']);
@@ -142,6 +145,24 @@ class ShipmentWorkflowTest extends TestCase
         ], 1);
         $this->assertTrue($final['all_shipped']);
         $this->assertSame('completed', $sale->fresh()->statut);
+    }
+
+    public function test_unpaid_discounted_sale_keeps_item_totals_and_caps_credit_at_grand_total(): void
+    {
+        [$sale, $detailIds] = $this->seedSale([15000, 5000], 18000, 0, 0);
+        $service = app(ShipmentEligibilityService::class);
+
+        $blockedView = $service->forSale($sale);
+        $this->assertSame(15000.0, (float) $blockedView['items'][0]['item_total']);
+        $this->assertSame(5000.0, (float) $blockedView['items'][1]['item_total']);
+        $this->assertFalse($blockedView['items'][1]['eligible']);
+
+        DB::table('clients')->where('id', 1)->update(['credit_limit' => 18000]);
+        $result = $service->shipSelectedItems($sale->fresh(), $detailIds, [], 1);
+
+        $this->assertTrue($result['all_shipped']);
+        $this->assertSame('completed', $sale->fresh()->statut);
+        $this->assertSame(18000.0, round((float) ShipmentItem::sum('outstanding_amount'), 2));
     }
 
     public function test_combined_credit_failure_rolls_back_every_shipment_change(): void

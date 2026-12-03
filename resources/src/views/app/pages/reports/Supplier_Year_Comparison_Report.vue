@@ -108,7 +108,7 @@
         totals and YoY growth reflect this partial period.
       </div>
       <div class="report-note" v-else>
-        Note: Sales represent received supplier purchases. Payments use the supplier payment date.
+        Note: Sales include received supplier purchases and received purchase orders not yet invoiced. Payments use the supplier payment date.
       </div>
     </b-card>
   </div>

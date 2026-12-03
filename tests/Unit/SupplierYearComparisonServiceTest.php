@@ -33,12 +33,21 @@ class SupplierYearComparisonServiceTest extends TestCase
         });
         Schema::create('purchases', function (Blueprint $table) {
             $table->increments('id');
+            $table->unsignedInteger('purchase_order_id')->nullable();
             $table->date('date');
             $table->unsignedInteger('provider_id');
             $table->unsignedInteger('warehouse_id');
             $table->decimal('GrandTotal', 15, 2);
             $table->string('statut');
             $table->softDeletes();
+        });
+        Schema::create('purchase_orders', function (Blueprint $table) {
+            $table->increments('id');
+            $table->date('order_date');
+            $table->unsignedInteger('provider_id');
+            $table->unsignedInteger('warehouse_id');
+            $table->decimal('grand_total', 15, 2);
+            $table->string('status');
         });
         Schema::create('payment_purchases', function (Blueprint $table) {
             $table->increments('id');
@@ -85,7 +94,7 @@ class SupplierYearComparisonServiceTest extends TestCase
     protected function tearDown(): void
     {
         Carbon::setTestNow();
-        foreach (['store_settings', 'settings', 'currencies', 'payment_purchases', 'purchases', 'providers', 'user_warehouse', 'warehouses'] as $table) {
+        foreach (['store_settings', 'settings', 'currencies', 'payment_purchases', 'purchases', 'purchase_orders', 'providers', 'user_warehouse', 'warehouses'] as $table) {
             Schema::dropIfExists($table);
         }
         parent::tearDown();
@@ -152,5 +161,38 @@ class SupplierYearComparisonServiceTest extends TestCase
         $this->expectExceptionMessage('You do not have access to the selected branch.');
 
         app(SupplierYearComparisonService::class)->generate($user, 2025, 2026, null, 2);
+    }
+
+    public function test_it_includes_uninvoiced_received_purchase_orders_without_double_counting(): void
+    {
+        Carbon::setTestNow('2026-12-04 12:00:00');
+
+        DB::table('purchase_orders')->insert([
+            ['id' => 10, 'order_date' => '2026-12-02', 'provider_id' => 1, 'warehouse_id' => 1, 'grand_total' => 2667000, 'status' => 'fully_received'],
+            ['id' => 11, 'order_date' => '2026-12-03', 'provider_id' => 1, 'warehouse_id' => 1, 'grand_total' => 500000, 'status' => 'fully_received'],
+            ['id' => 12, 'order_date' => '2026-12-03', 'provider_id' => 1, 'warehouse_id' => 1, 'grand_total' => 999999, 'status' => 'draft'],
+        ]);
+        // PO 11 already converted to a purchase invoice: must be counted once (from purchases, not twice)
+        DB::table('purchases')->insert([
+            ['id' => 20, 'purchase_order_id' => 11, 'date' => '2026-12-03', 'provider_id' => 1, 'warehouse_id' => 1, 'GrandTotal' => 500000, 'statut' => 'received', 'deleted_at' => null],
+        ]);
+
+        $user = new class
+        {
+            public int $id = 1;
+            public int $is_all_warehouses = 1;
+
+            public function isSuperAdmin(): bool
+            {
+                return true;
+            }
+        };
+
+        $report = app(SupplierYearComparisonService::class)->generate($user, 2025, 2026, 1, 1);
+        $december = $report['rows'][11];
+
+        $this->assertSame('December', $december['month']);
+        $this->assertSame(3167000.0, $december['comparison_sales']);
+        $this->assertSame(3167000.0, $report['totals']['comparison_sales']);
     }
 }

@@ -263,12 +263,14 @@ class CustomerCreditService
             ->join('sales', 'shipments.sale_id', '=', 'sales.id')
             ->whereNull('shipments.deleted_at')->whereNull('sales.deleted_at')
             ->where('sales.client_id', $clientId)->where('sales.statut', 'ordered')
-            ->groupBy('sales.id', 'sales.paid_amount')
-            ->selectRaw('sales.id, sales.paid_amount, SUM(shipment_items.item_total) AS shipped_total');
+            ->groupBy('sales.id', 'sales.GrandTotal', 'sales.paid_amount')
+            ->selectRaw('sales.id, sales.GrandTotal, sales.paid_amount, SUM(shipment_items.item_total) AS shipped_total');
         if ($excludeSale) $query->where('sales.id', '<>', $excludeSale->id);
-        return round((float) $query->get()->sum(
-            fn ($row) => max(0, (float) $row->shipped_total - (float) $row->paid_amount)
-        ), 2);
+        return round((float) $query->get()->sum(function ($row) {
+            $saleDue = max(0, (float) $row->GrandTotal - (float) $row->paid_amount);
+            $shippedUnpaid = max(0, (float) $row->shipped_total - (float) $row->paid_amount);
+            return min($saleDue, $shippedUnpaid);
+        }), 2);
     }
 
     private function defaultPolicy(): array

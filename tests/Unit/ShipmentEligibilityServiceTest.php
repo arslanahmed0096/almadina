@@ -100,14 +100,21 @@ class ShipmentEligibilityServiceTest extends TestCase
         $this->assertSame(1500.0, $allocations[2]['outstanding_amount']);
     }
 
-    public function test_sale_level_adjustments_are_reconciled_across_item_totals(): void
+    public function test_sale_level_discount_is_not_distributed_across_item_totals(): void
     {
         $allocations = $this->allocations([6000, 4000], 9000, 9000);
 
-        $this->assertSame(5400.0, $allocations[1]['item_total']);
-        $this->assertSame(3600.0, $allocations[2]['item_total']);
-        $this->assertSame(9000.0, array_sum(array_column($allocations, 'item_total')));
+        $this->assertSame(6000.0, $allocations[1]['item_total']);
+        $this->assertSame(4000.0, $allocations[2]['item_total']);
+        $this->assertSame(10000.0, array_sum(array_column($allocations, 'item_total')));
         $this->assertSame(0.0, array_sum(array_column($allocations, 'outstanding_amount')));
+
+        $unpaid = $this->allocations([6000, 4000], 9000, 0);
+        $this->assertSame(6000.0, $unpaid[1]['item_total']);
+        $this->assertSame(4000.0, $unpaid[2]['item_total']);
+        $this->assertSame(6000.0, $unpaid[1]['outstanding_amount']);
+        $this->assertSame(3000.0, $unpaid[2]['outstanding_amount']);
+        $this->assertSame(9000.0, array_sum(array_column($unpaid, 'outstanding_amount')));
     }
 
     public function test_sale_remains_ordered_while_any_item_is_unshipped(): void

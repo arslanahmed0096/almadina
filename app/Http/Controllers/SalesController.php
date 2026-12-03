@@ -110,7 +110,7 @@ class SalesController extends BaseController
         $data = [];
 
         // Check If User Has Permission View  All Records
-        $Sales = Sale::with('facture', 'client', 'warehouse', 'user', 'details:id,sale_id,quantity', 'details.shipmentItem:id,sale_detail_id')
+        $Sales = Sale::with('client:id,name,email,phone,code,adresse', 'warehouse:id,name', 'user:id,username', 'details:id,sale_id,quantity', 'details.shipmentItem:id,sale_detail_id')
             ->where('deleted_at', '=', null)
             ->where(function ($query) use ($view_records) {
                 if (! $view_records) {
@@ -132,28 +132,76 @@ class SalesController extends BaseController
             }
         }
         // Multiple Filter
-        $Filtred = $helpers->filter($Sales, $columns, $param, $request)
-        // Search With Multiple Param
-            ->where(function ($query) use ($request) {
-                return $query->when($request->filled('search'), function ($query) use ($request) {
-                    return $query->where('Ref', 'LIKE', "%{$request->search}%")
-                        ->orWhere('statut', 'LIKE', "%{$request->search}%")
-                        ->orWhere('GrandTotal', $request->search)
-                        ->orWhere('payment_statut', 'like', "%{$request->search}%")
-                        ->orWhere('shipping_status', 'like', "%{$request->search}%")
-                        ->orWhere(function ($query) use ($request) {
-                            return $query->whereHas('client', function ($q) use ($request) {
-                                $q->where('name', 'LIKE', "%{$request->search}%")
-                                    ->orWhere('phone', 'LIKE', "%{$request->search}%");
-                            });
-                        })
-                        ->orWhere(function ($query) use ($request) {
-                            return $query->whereHas('warehouse', function ($q) use ($request) {
-                                $q->where('name', 'LIKE', "%{$request->search}%");
-                            });
-                        });
+        $Filtred = $helpers->filter($Sales, $columns, $param, $request);
+
+        // Accurate, fast search across Ref, status, numeric GrandTotal, client name/phone, warehouse, and added-by user
+        $search = trim((string) $request->input('search', ''));
+        if ($search !== '') {
+            $escapedSearch = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
+            $likeTerm = '%'.$escapedSearch.'%';
+            $numericCandidate = str_replace([',', ' '], '', $search);
+            $isNumericSearch = is_numeric($numericCandidate);
+
+            // Exact/prefix sale reference queries (e.g. SL_8881) should match Ref directly without
+            // scanning 40k+ clients or coercing non-numeric strings against GrandTotal.
+            if (preg_match('/^SL[_-]?\d+$/i', $search)) {
+                $normalizedRef = preg_replace('/^SL[_-]?/i', 'SL_', $search);
+                $escapedRef = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $normalizedRef);
+                $Filtred->where('Ref', 'LIKE', $escapedRef.'%');
+            } else {
+                $matchingClientIds = DB::table('clients')
+                    ->whereNull('deleted_at')
+                    ->where(function ($q) use ($likeTerm) {
+                        $q->where('name', 'LIKE', $likeTerm)
+                            ->orWhere('phone', 'LIKE', $likeTerm);
+                    })
+                    ->pluck('id')
+                    ->all();
+
+                $matchingWarehouseIds = DB::table('warehouses')
+                    ->whereNull('deleted_at')
+                    ->where('name', 'LIKE', $likeTerm)
+                    ->pluck('id')
+                    ->all();
+
+                $matchingUserIds = DB::table('users')
+                    ->whereNull('deleted_at')
+                    ->where(function ($q) use ($likeTerm) {
+                        $q->where('username', 'LIKE', $likeTerm)
+                            ->orWhere('firstname', 'LIKE', $likeTerm)
+                            ->orWhere('lastname', 'LIKE', $likeTerm);
+                    })
+                    ->pluck('id')
+                    ->all();
+
+                $Filtred->where(function ($query) use (
+                    $likeTerm,
+                    $isNumericSearch,
+                    $numericCandidate,
+                    $matchingClientIds,
+                    $matchingWarehouseIds,
+                    $matchingUserIds
+                ) {
+                    $query->where('Ref', 'LIKE', $likeTerm)
+                        ->orWhere('statut', 'LIKE', $likeTerm)
+                        ->orWhere('payment_statut', 'LIKE', $likeTerm)
+                        ->orWhere('shipping_status', 'LIKE', $likeTerm);
+
+                    if ($isNumericSearch) {
+                        $query->orWhere('GrandTotal', '=', (float) $numericCandidate);
+                    }
+                    if (! empty($matchingClientIds)) {
+                        $query->orWhereIn('client_id', $matchingClientIds);
+                    }
+                    if (! empty($matchingWarehouseIds)) {
+                        $query->orWhereIn('warehouse_id', $matchingWarehouseIds);
+                    }
+                    if (! empty($matchingUserIds)) {
+                        $query->orWhereIn('user_id', $matchingUserIds);
+                    }
                 });
-            });
+            }
+        }
 
         $totalRows = $Filtred->count();
         if ($perPage == '-1') {
@@ -165,6 +213,24 @@ class SalesController extends BaseController
             ->orderBy($order, $dir)
             ->get();
         $customerBalances = $customerBalanceService->summaries($Sales->pluck('client_id'));
+        $saleIds = $Sales->pluck('id')->all();
+        $saleReturnsBySaleId = ! empty($saleIds)
+            ? DB::table('sale_returns')
+                ->whereIn('sale_id', $saleIds)
+                ->whereNull('deleted_at')
+                ->select('id', 'sale_id')
+                ->get()
+                ->keyBy('sale_id')
+            : collect();
+        $documentCountsBySaleId = ! empty($saleIds)
+            ? DB::table('sale_documents')
+                ->whereIn('sale_id', $saleIds)
+                ->whereNull('deleted_at')
+                ->selectRaw('sale_id, COUNT(*) as total')
+                ->groupBy('sale_id')
+                ->pluck('total', 'sale_id')
+            : collect();
+        $returnEligibilityService = app(SaleReturnEligibilityService::class);
 
         foreach ($Sales as $Sale) {
             $customerBalance = $customerBalances->get((int) $Sale->client_id, [
@@ -205,10 +271,10 @@ class SalesController extends BaseController
                 : null;
             $item['outstanding_amount'] = number_format($outstandingAmount, 2, '.', '');
             $item['credit_status'] = $creditService->creditStatus($Sale);
-            $item['has_delivered_items'] = app(SaleReturnEligibilityService::class)->hasDeliveredItems($Sale);
+            $item['has_delivered_items'] = $returnEligibilityService->hasDeliveredItems($Sale);
 
-            if (SaleReturn::where('sale_id', $Sale['id'])->where('deleted_at', '=', null)->exists()) {
-                $sellReturn = SaleReturn::where('sale_id', $Sale['id'])->where('deleted_at', '=', null)->first();
+            $sellReturn = $saleReturnsBySaleId->get($Sale['id']);
+            if ($sellReturn) {
                 $item['salereturn_id'] = $sellReturn->id;
                 $item['sale_has_return'] = 'yes';
             } else {
@@ -216,16 +282,21 @@ class SalesController extends BaseController
             }
 
             // Get documents count
-            $item['documents_count'] = DB::table('sale_documents')
-                ->where('sale_id', $Sale['id'])
-                ->whereNull('deleted_at')
-                ->count();
+            $item['documents_count'] = (int) ($documentCountsBySaleId->get($Sale['id']) ?? 0);
 
             $data[] = $item;
         }
 
         $stripe_key = config('app.STRIPE_KEY');
-        $customers = Client::where('deleted_at', '=', null)->get(['id', 'name', 'phone']);
+        if ($request->boolean('skip_meta')) {
+            return response()->json([
+                'stripe_key' => $stripe_key,
+                'totalRows' => $totalRows,
+                'sales' => $data,
+            ]);
+        }
+
+        $customers = DB::table('clients')->whereNull('deleted_at')->get(['id', 'name', 'phone']);
         $accounts = Account::where('deleted_at', '=', null)->orderBy('id', 'desc')->get(['id', 'account_name', 'account_num', 'account_type']);
         $payment_methods = PaymentMethod::whereNull('deleted_at')->get(['id', 'name']);
 

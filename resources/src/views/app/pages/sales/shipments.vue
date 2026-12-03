@@ -116,6 +116,7 @@
                 <div><small>Sale Status</small><strong>{{ shipmentEligibility.sale_status || 'Ordered' }}</strong></div>
                 <div><small>Shipment Progress</small><strong>{{ shipmentShippedCount }} shipped / {{ shipmentTotalCount }} items</strong></div>
                 <div><small>Sale Balance</small><strong :class="shipmentSaleBalance > 0 ? 'text-danger' : 'text-success'">{{ shipmentMoney(shipmentSaleBalance) }}</strong></div>
+                <div v-if="shipmentSaleDiscount > 0"><small>Invoice Discount</small><strong>{{ shipmentMoney(shipmentSaleDiscount) }}</strong></div>
                 <div><small>Available Customer Credit</small><strong>{{ shipmentCreditUnlimited ? 'Unlimited' : shipmentMoney(shipmentAvailableCredit) }}</strong></div>
                 <div><small>Selected Credit</small><strong>{{ shipmentMoney(selectedShipmentCredit) }}</strong></div>
                 <div><small>Remaining Credit</small><strong>{{ shipmentCreditUnlimited ? 'Unlimited' : shipmentMoney(remainingShipmentCredit) }}</strong></div>
@@ -145,7 +146,7 @@
                       <tr v-for="item in deliveredShipmentItems" :key="'delivered-' + item.sale_detail_id">
                         <td class="font-weight-bold">{{ item.product_name }}</td>
                         <td>{{ item.product_code || '—' }}</td>
-                        <td class="text-right">{{ formatNumber(item.quantity, 2) }}</td>
+                        <td class="text-right">{{ formatNumber(item.quantity, 0) }}</td>
                         <td class="text-right">{{ shipmentMoney(item.item_total) }}</td>
                         <td class="text-right text-success">{{ shipmentMoney(item.paid_amount) }}</td>
                         <td>{{ shipmentDeliveryLabel(item) }}</td>
@@ -164,7 +165,7 @@
                   <b-button v-if="!creditLimitEditorOpen" type="button" size="sm" variant="outline-primary" @click="openCreditLimitEditor">Add Credit Limit</b-button>
                   <template v-else>
                     <b-input-group size="sm" :prepend="currentUser && currentUser.currency ? currentUser.currency : ''">
-                      <b-form-input v-model="creditLimitAmount" type="number" min="0.01" step="0.01" placeholder="Enter credit limit" :disabled="creditLimitSaving" />
+                      <b-form-input v-model="creditLimitAmount" type="number" min="1" step="1" placeholder="Enter credit limit" :disabled="creditLimitSaving" />
                     </b-input-group>
                     <b-button type="button" size="sm" variant="primary" :disabled="creditLimitSaving" @click="saveInitialCreditLimit">
                       <span v-if="creditLimitSaving" class="spinner sm spinner-white mr-1"></span>Save
@@ -218,7 +219,7 @@
                           class="font-weight-bold"
                           :class="Number(item.available_quantity) >= Number(item.quantity) ? 'text-success' : 'text-danger'"
                         >
-                          {{ formatNumber(item.available_quantity, 2).replace(/\.00$/, '') }}<span v-if="item.unit_name"> {{ item.unit_name }}</span>
+                          {{ formatNumber(item.available_quantity, 0) }}<span v-if="item.unit_name"> {{ item.unit_name }}</span>
                         </span>
                         <span v-else class="text-muted">N/A</span>
                       </td>
@@ -400,6 +401,16 @@ export default {
       return Number(this.shipmentEligibility.sale_balance || 0);
     },
 
+    shipmentSaleDiscount() {
+      return Number(this.shipmentEligibility.sale_discount || 0);
+    },
+
+    shipmentRemainingSaleBalance() {
+      return this.shipmentEligibility.remaining_sale_balance !== undefined
+        ? Number(this.shipmentEligibility.remaining_sale_balance || 0)
+        : this.shipmentSaleBalance;
+    },
+
     shipmentCreditUnlimited() {
       return !!(this.shipmentEligibility.credit && this.shipmentEligibility.credit.unlimited);
     },
@@ -434,7 +445,7 @@ export default {
     },
 
     selectedShipmentCredit() {
-      return Math.max(this.selectedShipmentItemTotal - this.shipmentAvailablePaidAmount, 0);
+      return Math.min(Math.max(this.selectedShipmentItemTotal - this.shipmentAvailablePaidAmount, 0), this.shipmentRemainingSaleBalance);
     },
 
     remainingShipmentCredit() {
@@ -513,7 +524,7 @@ export default {
       const symbol = this.currentUser && this.currentUser.currency ? this.currentUser.currency : "";
       const key = this.price_format_key || getPriceFormatSetting({ store: this.$store });
       if (key) this.price_format_key = key;
-      const value = formatPriceDisplayHelper(Number(amount || 0), 2, key || null);
+      const value = formatPriceDisplayHelper(Math.round(Number(amount || 0)), 0, key || null);
       return symbol ? `${symbol} ${value}` : value;
     },
 
@@ -534,15 +545,24 @@ export default {
       if (!item || item.is_shipped || !item.eligible) return true;
       if (this.selectedShipmentItemIds.includes(item.sale_detail_id)) return false;
       if (this.shipmentCreditUnlimited) return false;
-      const requiredCredit = Math.max(
+      const requiredCredit = Math.min(Math.max(
         this.selectedShipmentItemTotal + Number(item.item_total || 0) - this.shipmentAvailablePaidAmount,
         0
-      );
+      ), this.shipmentRemainingSaleBalance);
       return requiredCredit > this.shipmentAvailableCredit + 0.005;
     },
 
     shipmentItemMaxQuantity(item) {
-      return Math.max(1, Math.floor(Number(item.remaining_quantity || item.quantity || 1)));
+      const remaining = Math.max(1, Math.floor(Number(item.remaining_quantity || item.quantity || 1)));
+      if (
+        this.shipmentEligibility.sale_status !== "completed" &&
+        item.available_quantity !== null &&
+        item.available_quantity !== undefined &&
+        Number(item.available_quantity) >= 1
+      ) {
+        return Math.min(remaining, Math.floor(Number(item.available_quantity)));
+      }
+      return remaining;
     },
 
     normalizeShipmentQuantity(item) {
@@ -572,7 +592,7 @@ export default {
         const remaining = Math.max(Number(item.remaining_quantity || item.quantity || 0), 0.000001);
         const quantity = Math.min(Number(this.shipmentQuantities[item.sale_detail_id] || 0), remaining);
         const lineTotal = Number(item.item_total || 0) * Math.max(quantity, 0) / remaining;
-        const requiredCredit = Math.max(selectedTotal + lineTotal - paidAmount, 0);
+        const requiredCredit = Math.min(Math.max(selectedTotal + lineTotal - paidAmount, 0), this.shipmentRemainingSaleBalance);
 
         if (this.shipmentCreditUnlimited || requiredCredit <= this.shipmentAvailableCredit + 0.005) {
           selected.push(item.sale_detail_id);
@@ -589,7 +609,7 @@ export default {
       const largestOutstanding = this.shipmentItems.reduce((maximum, item) => {
         return Math.max(maximum, Number(item.outstanding_amount || 0));
       }, 0);
-      this.creditLimitAmount = (Number(credit.current_usage || 0) + largestOutstanding).toFixed(2);
+      this.creditLimitAmount = String(Math.ceil(Number(credit.current_usage || 0) + largestOutstanding));
       this.creditLimitError = "";
       this.creditLimitEditorOpen = true;
     },
@@ -674,13 +694,17 @@ export default {
     },
 
     shipmentErrorMessage(error) {
-      const response = error && error.response ? error.response.data : null;
+      const response = (error && error.response && error.response.data)
+        ? error.response.data
+        : (error && typeof error === "object" ? error : null);
       if (response && response.errors) {
         const first = Object.keys(response.errors)[0];
         const messages = response.errors[first];
         if (Array.isArray(messages) && messages.length) return messages[0];
       }
-      return (response && response.message) || "Unable to update the shipment.";
+      if (response && response.message) return response.message;
+      if (typeof error === "string" && error.trim()) return error;
+      return "Unable to update the shipment.";
     },
 
     //------------- Submit Validation Edit shipment
@@ -911,10 +935,43 @@ export default {
     //----------------------- Update_Shipment ---------------------------\\
     printShipmentReceipt(receipt) {
       if (!receipt) return;
-      const rows = (receipt.items || []).map(item => '<tr><td>' + item.product_name + '</td><td>' + item.picked_quantity + '</td><td>' + item.remaining_quantity + '</td></tr>').join('');
-      const frame = document.createElement('iframe'); frame.style.display = 'none'; document.body.appendChild(frame);
-      frame.contentDocument.write('<html><head><title>Shipment Receipt</title><style>body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:8px;text-align:left}</style></head><body><h2>Shipment Receipt</h2><p><b>Customer:</b> ' + receipt.customer_name + '</p><p><b>Mobile:</b> ' + (receipt.customer_mobile || '-') + '</p><p><b>Sale:</b> ' + receipt.sale_ref + ' &nbsp; <b>Shipment:</b> ' + receipt.shipment_ref + '</p><table><thead><tr><th>Product</th><th>Picked Qty</th><th>Remaining Qty</th></tr></thead><tbody>' + rows + '</tbody></table></body></html>');
-      frame.contentDocument.close(); frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(() => frame.remove(), 1000);
+      const esc = value => String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+      const rows = (receipt.items || []).map(item => (
+        '<tr><td>' + esc(item.product_name) + '</td><td>' + esc(item.picked_quantity) + '</td><td>' + esc(item.remaining_quantity) + '</td></tr>'
+      )).join('');
+      const frame = document.createElement('iframe');
+      frame.style.display = 'none';
+      document.body.appendChild(frame);
+      frame.contentDocument.write(
+        '<!DOCTYPE html><html><head><title></title><style>' +
+        '@page{size:auto;margin:0;}' +
+        'body{font-family:Arial,sans-serif;margin:0;padding:16mm 14mm;color:#111827;font-size:13px;}' +
+        'h2{margin:0 0 12px;font-size:20px;}' +
+        '.meta{margin:0 0 14px;line-height:1.7;}' +
+        '.meta p{margin:2px 0;}' +
+        'table{width:100%;border-collapse:collapse;margin-top:8px;}' +
+        'th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;}' +
+        'th{background:#f8fafc;font-weight:700;}' +
+        '</style></head><body>' +
+        '<h2>Shipment Receipt</h2>' +
+        '<div class="meta">' +
+        '<p><b>Branch:</b> ' + esc(receipt.branch_name || '-') + '</p>' +
+        '<p><b>Salesman:</b> ' + esc(receipt.salesman_name || '-') + '</p>' +
+        '<p><b>Customer:</b> ' + esc(receipt.customer_name || '-') + '</p>' +
+        '<p><b>Mobile:</b> ' + esc(receipt.customer_mobile || '-') + '</p>' +
+        '<p><b>Sale:</b> ' + esc(receipt.sale_ref || '-') + ' &nbsp;&nbsp; <b>Shipment:</b> ' + esc(receipt.shipment_ref || '-') + '</p>' +
+        '</div>' +
+        '<table><thead><tr><th>Product</th><th>Picked Qty</th><th>Remaining Qty</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        '</body></html>'
+      );
+      frame.contentDocument.close();
+      frame.contentWindow.focus();
+      frame.contentWindow.print();
+      setTimeout(() => frame.remove(), 1000);
     },
     Update_Shipment() {
       var self = this;

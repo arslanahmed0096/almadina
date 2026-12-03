@@ -115,7 +115,7 @@ class ShipmentController extends BaseController
             $sale,
             $validated['sale_detail_ids'],
             $validated,
-            (int) Auth::id()
+            (int) (optional($request->user('api'))->id ?: Auth::id())
         );
 
         return response()->json([
@@ -200,7 +200,7 @@ class ShipmentController extends BaseController
             $sale,
             $validated['sale_detail_ids'],
             $validated,
-            (int) Auth::id()
+            (int) (optional($request->user('api'))->id ?: Auth::id())
         );
 
         return response()->json([

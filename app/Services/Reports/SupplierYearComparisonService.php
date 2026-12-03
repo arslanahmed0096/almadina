@@ -8,6 +8,7 @@ use App\Models\Warehouse;
 use App\utils\helpers;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class SupplierYearComparisonService
 {
@@ -40,7 +41,35 @@ class SupplierYearComparisonService
             ->groupBy(DB::raw($purchaseYear), DB::raw($purchaseMonth))
             ->selectRaw("{$purchaseYear} as report_year, {$purchaseMonth} as report_month, SUM(purchases.GrandTotal) as total")
             ->get()
-            ->keyBy(fn ($row) => ((int) $row->report_year).'-'.((int) $row->report_month));
+            ->mapWithKeys(fn ($row) => [
+                ((int) $row->report_year).'-'.((int) $row->report_month) => (float) $row->total,
+            ])
+            ->all();
+
+        // Include physically received purchase orders that have not yet been converted
+        // into a purchase invoice so supplier totals stay up to date without double-counting.
+        if (Schema::hasTable('purchase_orders') && Schema::hasColumn('purchases', 'purchase_order_id')) {
+            [$poYear, $poMonth] = $this->dateParts('purchase_orders.order_date');
+            $receivedPos = DB::table('purchase_orders')
+                ->leftJoin('purchases', function ($join) {
+                    $join->on('purchases.purchase_order_id', '=', 'purchase_orders.id')
+                        ->whereNull('purchases.deleted_at');
+                })
+                ->whereNull('purchases.id')
+                ->whereIn('purchase_orders.status', ['fully_received', 'partially_received'])
+                ->whereIn(DB::raw($poYear), $years)
+                ->when($supplierId, fn ($query) => $query->where('purchase_orders.provider_id', $supplierId))
+                ->when($warehouseId, fn ($query) => $query->where('purchase_orders.warehouse_id', $warehouseId))
+                ->when(! $warehouseId, fn ($query) => $query->whereIn('purchase_orders.warehouse_id', $accessibleWarehouseIds))
+                ->groupBy(DB::raw($poYear), DB::raw($poMonth))
+                ->selectRaw("{$poYear} as report_year, {$poMonth} as report_month, SUM(purchase_orders.grand_total) as total")
+                ->get();
+
+            foreach ($receivedPos as $row) {
+                $key = ((int) $row->report_year).'-'.((int) $row->report_month);
+                $purchases[$key] = ($purchases[$key] ?? 0.0) + (float) $row->total;
+            }
+        }
 
         $payments = DB::table('payment_purchases')
             ->join('purchases', 'purchases.id', '=', 'payment_purchases.purchase_id')
@@ -60,9 +89,9 @@ class SupplierYearComparisonService
         $rows = collect(range(1, 12))->map(function (int $month) use ($baselineYear, $comparisonYear, $purchases, $payments, $now) {
             $baselineAvailable = $this->monthIsAvailable($baselineYear, $month, $now);
             $comparisonAvailable = $this->monthIsAvailable($comparisonYear, $month, $now);
-            $baselineSales = $baselineAvailable ? (float) ($purchases[$baselineYear.'-'.$month]->total ?? 0) : null;
+            $baselineSales = $baselineAvailable ? (float) ($purchases[$baselineYear.'-'.$month] ?? 0) : null;
             $baselinePayments = $baselineAvailable ? (float) ($payments[$baselineYear.'-'.$month]->total ?? 0) : null;
-            $comparisonSales = $comparisonAvailable ? (float) ($purchases[$comparisonYear.'-'.$month]->total ?? 0) : null;
+            $comparisonSales = $comparisonAvailable ? (float) ($purchases[$comparisonYear.'-'.$month] ?? 0) : null;
             $comparisonPayments = $comparisonAvailable ? (float) ($payments[$comparisonYear.'-'.$month]->total ?? 0) : null;
             $growthComparison = $comparisonSales ?? 0;
 

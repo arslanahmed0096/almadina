@@ -268,16 +268,25 @@
               <section v-if="stockCheckProduct.type === 'is_single'" class="stock-check-section">
                 <div class="stock-check-section__header">
                   <span><lucide-icon name="database" /> {{ $t('Warehouse_Stock') || 'Warehouse Stock' }}</span>
-                  <b-badge variant="info">
-                    {{ $t('Total') || 'Total' }}: {{ formatNumber(stockCheckTotal, 2) }} {{ stockCheckProduct.unit }}
-                  </b-badge>
+                  <span class="stock-check-total-pill" :class="stockQtyStateClass(stockCheckTotal)">
+                    {{ $t('Total') || 'Total' }}: <strong>{{ formatStockQty(stockCheckTotal) }}</strong>
+                    <span v-if="stockCheckProduct.unit" class="stock-check-total-pill__unit">{{ stockCheckProduct.unit }}</span>
+                  </span>
                 </div>
                 <div class="stock-check-grid">
-                  <article v-for="warehouse in warehouseStock" :key="warehouse.warehouse_id" class="stock-check-card">
+                  <article
+                    v-for="warehouse in warehouseStock"
+                    :key="warehouse.warehouse_id"
+                    class="stock-check-card"
+                    :class="stockQtyStateClass(warehouse.quantity)"
+                  >
                     <span class="stock-check-card__icon"><lucide-icon name="store" /></span>
-                    <div>
+                    <div class="stock-check-card__body">
                       <small>{{ warehouse.warehouse }}</small>
-                      <strong>{{ formatNumber(warehouse.quantity || 0, 2) }} <em>{{ stockCheckProduct.unit }}</em></strong>
+                      <strong class="stock-check-card__qty">
+                        {{ formatStockQty(warehouse.quantity) }}
+                        <em v-if="stockCheckProduct.unit">{{ stockCheckProduct.unit }}</em>
+                      </strong>
                     </div>
                   </article>
                 </div>
@@ -286,6 +295,10 @@
               <section v-else-if="stockCheckProduct.type === 'is_variant'" class="stock-check-section">
                 <div class="stock-check-section__header">
                   <span><lucide-icon name="database" /> {{ $t('Warehouse_Variants_Stock') || 'Warehouse Variants Stock' }}</span>
+                  <span class="stock-check-total-pill" :class="stockQtyStateClass(variantStockTotal)">
+                    {{ $t('Total') || 'Total' }}: <strong>{{ formatStockQty(variantStockTotal) }}</strong>
+                    <span v-if="stockCheckProduct.unit" class="stock-check-total-pill__unit">{{ stockCheckProduct.unit }}</span>
+                  </span>
                 </div>
                 <div class="table-responsive">
                   <table class="table table-hover mb-0 stock-check-table">
@@ -302,7 +315,9 @@
                         <td><lucide-icon name="store" /> {{ row.warehouse }}</td>
                         <td><b-badge variant="light" class="stock-check-variant">{{ row.variant }}</b-badge></td>
                         <td><code>{{ row.code }}</code></td>
-                        <td class="text-right stock-check-quantity">{{ formatNumber(row.quantity || 0, 2) }} {{ stockCheckProduct.unit }}</td>
+                        <td class="text-right stock-check-quantity" :class="stockQtyStateClass(row.quantity)">
+                          {{ formatStockQty(row.quantity) }} {{ stockCheckProduct.unit }}
+                        </td>
                       </tr>
                     </tbody>
                   </table>
@@ -659,6 +674,9 @@ export default {
     stockCheckTotal() {
       return this.warehouseStock.reduce((total, row) => total + (Number(row.quantity) || 0), 0);
     },
+    variantStockTotal() {
+      return this.variantStock.reduce((total, row) => total + (Number(row.quantity) || 0), 0);
+    },
     columns() {
       const columns = [
         { label: this.$t("image"), field: "image", tdClass: "text-left", thClass: "text-left" },
@@ -705,6 +723,25 @@ export default {
   },
   methods: {
     can(p) { return this.currentUserPermissions && this.currentUserPermissions.includes(p); },
+
+    formatStockQty(value) {
+      const numeric = Number(value || 0);
+      if (!Number.isFinite(numeric)) return "0";
+      if (Math.abs(numeric - Math.round(numeric)) < 0.0001) {
+        return Math.round(numeric).toLocaleString("en-US");
+      }
+      return numeric.toLocaleString("en-US", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2
+      });
+    },
+
+    stockQtyStateClass(value) {
+      const numeric = Number(value || 0);
+      if (numeric > 0) return "is-in-stock";
+      if (numeric < 0) return "is-negative";
+      return "is-empty";
+    },
 
     openStockCheck(row) {
       this.stockCheckLoading = true;
@@ -1398,40 +1435,114 @@ export default {
   align-items: center;
   gap: .45rem;
 }
+.stock-check-total-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35rem;
+  padding: .45rem .95rem;
+  border-radius: 999px;
+  font-size: .95rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: .01em;
+}
+.stock-check-total-pill strong {
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+.stock-check-total-pill__unit {
+  font-size: .85rem;
+  font-weight: 700;
+  opacity: .92;
+}
+.stock-check-total-pill.is-in-stock {
+  background: #059669;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(5, 150, 105, .28);
+}
+.stock-check-total-pill.is-empty {
+  background: #e2e8f0;
+  color: #334155;
+}
+.stock-check-total-pill.is-negative {
+  background: #dc2626;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, .28);
+}
 .stock-check-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: .8rem;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: .9rem;
   padding: 1.15rem;
 }
 .stock-check-card {
   display: flex;
   align-items: center;
-  gap: .75rem;
-  padding: .9rem 1rem;
-  border: 1px solid #bae6fd;
+  gap: .85rem;
+  padding: 1rem 1.05rem;
+  border: 1px solid #e2e8f0;
   border-radius: 12px;
-  background: linear-gradient(135deg, #f0f9ff, #e0f2fe);
+  background: #f8fafc;
+  transition: transform .15s ease, box-shadow .15s ease;
 }
-.stock-check-card div {
+.stock-check-card.is-in-stock {
+  border: 2px solid #10b981;
+  background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+  box-shadow: 0 6px 16px -6px rgba(5, 150, 105, .28);
+}
+.stock-check-card.is-negative {
+  border: 2px solid #ef4444;
+  background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
+}
+.stock-check-card.is-in-stock .stock-check-card__icon {
+  background: #059669;
+  color: #fff;
+}
+.stock-check-card.is-empty .stock-check-card__icon {
+  background: #cbd5e1;
+  color: #475569;
+}
+.stock-check-card.is-negative .stock-check-card__icon {
+  background: #dc2626;
+  color: #fff;
+}
+.stock-check-card__body {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 .stock-check-card small {
-  color: #64748b;
-  font-size: .72rem;
-  font-weight: 650;
+  color: #334155;
+  font-size: .76rem;
+  font-weight: 700;
+  line-height: 1.3;
   text-transform: uppercase;
+  margin-bottom: .25rem;
 }
-.stock-check-card strong {
-  color: #0c4a6e;
-  font-size: 1.12rem;
+.stock-check-card.is-empty small {
+  color: #64748b;
+}
+.stock-check-card__qty {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .3rem;
+  font-size: 1.55rem;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #64748b;
+}
+.stock-check-card.is-in-stock .stock-check-card__qty {
+  color: #065f46;
+}
+.stock-check-card.is-negative .stock-check-card__qty {
+  color: #b91c1c;
 }
 .stock-check-card em {
-  color: #64748b;
-  font-size: .75rem;
+  color: inherit;
+  opacity: .8;
+  font-size: .85rem;
   font-style: normal;
-  font-weight: 500;
+  font-weight: 700;
 }
 .stock-check-table th {
   border-top: 0;
@@ -1451,8 +1562,15 @@ export default {
   color: #6d28d9;
 }
 .stock-check-quantity {
-  color: #0c4a6e;
-  font-weight: 750;
+  color: #64748b;
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+.stock-check-quantity.is-in-stock {
+  color: #059669;
+}
+.stock-check-quantity.is-negative {
+  color: #dc2626;
 }
 .stock-check-empty {
   display: flex;
