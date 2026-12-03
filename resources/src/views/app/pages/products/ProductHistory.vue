@@ -65,14 +65,31 @@
       <b-card class="history-card">
         <div class="filters mb-3">
           <b-row>
-            <b-col lg="4" class="mb-2">
+            <b-col lg="3" md="6" class="mb-2">
               <label>Search history</label>
               <b-input-group>
-                <b-form-input v-model.trim="filters.search" placeholder="Reference, customer, supplier, warehouse, user..." @keyup.enter="applyFilters" />
-                <b-input-group-append><b-button variant="primary" @click="applyFilters">Search</b-button></b-input-group-append>
+                <b-form-input
+                  v-model="filters.search"
+                  placeholder="Reference, customer, phone, invoice, user..."
+                  @input="onSearchInput"
+                  @keyup.enter="applyFilters"
+                />
+                <b-input-group-append>
+                  <b-button
+                    v-if="filters.search"
+                    variant="outline-secondary"
+                    title="Clear search"
+                    @click="clearSearch"
+                  >&times;</b-button>
+                  <b-button variant="primary" @click="applyFilters">Search</b-button>
+                </b-input-group-append>
               </b-input-group>
             </b-col>
-            <b-col lg="3" md="4" class="mb-2">
+            <b-col lg="2" md="6" class="mb-2">
+              <label>Branch</label>
+              <b-form-select v-model="filters.warehouse_id" :options="warehouseOptions" @change="applyFilters" />
+            </b-col>
+            <b-col lg="2" md="4" class="mb-2">
               <label>Activity type</label>
               <b-form-select v-model="filters.type" :options="typeOptions" @change="applyFilters" />
             </b-col>
@@ -84,7 +101,7 @@
               <label>To</label>
               <b-form-input v-model="filters.to" type="date" @change="applyFilters" />
             </b-col>
-            <b-col lg="1" class="mb-2 d-flex align-items-end">
+            <b-col lg="1" md="12" class="mb-2 d-flex align-items-end">
               <b-button block variant="outline-secondary" @click="resetFilters">Reset</b-button>
             </b-col>
           </b-row>
@@ -151,7 +168,11 @@
             <span v-else class="text-muted">-</span>
           </template>
           <template #cell(stock_effect)="{ item }">
-            <span v-if="item.event_type === 'transfer'" class="text-primary font-weight-bold">Transfer</span>
+            <template v-if="item.event_type === 'transfer'">
+              <span v-if="Number(item.stock_effect) > 0" class="text-success font-weight-bold">+{{ number(item.stock_effect) }}</span>
+              <span v-else-if="Number(item.stock_effect) < 0" class="text-danger font-weight-bold">{{ number(item.stock_effect) }}</span>
+              <span v-else class="text-primary font-weight-bold">Transfer</span>
+            </template>
             <span v-else-if="Number(item.stock_effect) > 0" class="text-success font-weight-bold">+{{ number(item.stock_effect) }}</span>
             <span v-else-if="Number(item.stock_effect) < 0" class="text-danger font-weight-bold">{{ number(item.stock_effect) }}</span>
             <span v-else class="text-muted">No change</span>
@@ -193,12 +214,15 @@ export default {
       product: {},
       summary: {},
       stock: [],
+      warehouses: [],
       history: [],
       types: [],
       totalRows: 0,
       page: 1,
       limit: 25,
-      filters: { search: '', type: '', from: '', to: '' },
+      requestSeq: 0,
+      searchTimer: null,
+      filters: { search: '', warehouse_id: '', type: '', from: '', to: '' },
       limitOptions: [
         { value: 10, text: '10 per page' },
         { value: 25, text: '25 per page' },
@@ -227,6 +251,11 @@ export default {
     }
   },
   computed: {
+    warehouseOptions() {
+      return [{ value: '', text: 'All branches' }].concat(
+        (this.warehouses || []).map(w => ({ value: String(w.id), text: w.name }))
+      )
+    },
     typeOptions() {
       return [{ value: '', text: 'All activity' }].concat(this.types.map(type => ({ value: type.value, text: type.label })))
     },
@@ -242,39 +271,73 @@ export default {
     }
   },
   created() { this.fetchHistory() },
+  beforeDestroy() {
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+  },
   methods: {
     async fetchHistory() {
+      const seq = ++this.requestSeq
       this.loading = true
       NProgress.start()
       try {
-        const { data } = await axios.get(`/api/products/${this.id}/history`, {
-          params: {
-            page: this.page,
-            limit: this.limit,
-            search: this.filters.search || '',
-            type: this.filters.type || '',
-            from: this.filters.from || '',
-            to: this.filters.to || ''
-          }
-        })
+        const params = {
+          page: this.page,
+          limit: this.limit
+        }
+        const trimmedSearch = String(this.filters.search || '').trim()
+        if (trimmedSearch) params.search = trimmedSearch
+        if (this.filters.warehouse_id) params.warehouse_id = Number(this.filters.warehouse_id)
+        if (this.filters.type) params.type = this.filters.type
+        if (this.filters.from) params.from = this.filters.from
+        if (this.filters.to) params.to = this.filters.to
+
+        const { data } = await axios.get(`/api/products/${this.id}/history`, { params })
+        if (seq !== this.requestSeq) return
+
         this.product = data.product || {}
         this.summary = data.summary || {}
         this.stock = data.stock || []
+        if (Array.isArray(data.warehouses)) this.warehouses = data.warehouses
         this.history = data.history || []
         this.types = data.types || []
         this.totalRows = Number(data.totalRows || 0)
       } catch (error) {
+        if (seq !== this.requestSeq) return
         const message = error.response && error.response.data && error.response.data.message
           ? error.response.data.message
           : 'Failed to load product history.'
         this.$bvToast.toast(message, { title: 'Product History', variant: 'danger', solid: true })
       } finally {
-        this.loading = false
-        NProgress.done()
+        if (seq === this.requestSeq) {
+          this.loading = false
+          NProgress.done()
+        }
       }
     },
-    applyFilters() { this.page = 1; this.fetchHistory() },
-    resetFilters() { this.filters = { search: '', type: '', from: '', to: '' }; this.page = 1; this.fetchHistory() },
+    onSearchInput() {
+      if (this.searchTimer) clearTimeout(this.searchTimer)
+      this.searchTimer = setTimeout(() => {
+        this.page = 1
+        this.fetchHistory()
+      }, 350)
+    },
+    clearSearch() {
+      if (this.searchTimer) clearTimeout(this.searchTimer)
+      this.filters.search = ''
+      this.page = 1
+      this.fetchHistory()
+    },
+    applyFilters() {
+      if (this.searchTimer) clearTimeout(this.searchTimer)
+      this.page = 1
+      this.fetchHistory()
+    },
+    resetFilters() {
+      if (this.searchTimer) clearTimeout(this.searchTimer)
+      this.filters = { search: '', warehouse_id: '', type: '', from: '', to: '' }
+      this.page = 1
+      this.fetchHistory()
+    },
     changePage(page) { this.page = page; this.fetchHistory() },
     changeLimit() { this.page = 1; this.fetchHistory() },
     number(value) {

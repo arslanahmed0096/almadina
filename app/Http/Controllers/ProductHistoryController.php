@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Product;
 use App\Models\UserWarehouse;
+use App\Models\Warehouse;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -38,13 +39,19 @@ class ProductHistoryController extends BaseController
             || $permissions->contains('products_cost_view')
             || $canViewPricing;
 
+        $toRules = ['sometimes', 'nullable', 'date'];
+        if ($request->filled('from')) {
+            $toRules[] = 'after_or_equal:from';
+        }
+
         $validated = $request->validate([
             'page' => ['sometimes', 'integer', 'min:1'],
             'limit' => ['sometimes', 'integer', 'min:10', 'max:100'],
             'type' => ['sometimes', 'nullable', Rule::in($allowedTypes)],
+            'warehouse_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'search' => ['sometimes', 'nullable', 'string', 'max:150'],
             'from' => ['sometimes', 'nullable', 'date'],
-            'to' => ['sometimes', 'nullable', 'date', 'after_or_equal:from'],
+            'to' => $toRules,
         ]);
 
         $product = Product::query()
@@ -55,9 +62,23 @@ class ProductHistoryController extends BaseController
             }])
             ->findOrFail($id);
 
-        $warehouseIds = $user->is_all_warehouses
-            ? null
-            : UserWarehouse::where('user_id', $user->id)->pluck('warehouse_id')->map(fn ($value) => (int) $value)->all();
+        $accessibleWarehouses = $user->is_all_warehouses
+            ? Warehouse::whereNull('deleted_at')->orderBy('name')->get(['id', 'name'])
+            : Warehouse::whereNull('deleted_at')
+                ->whereIn('id', UserWarehouse::where('user_id', $user->id)->pluck('warehouse_id'))
+                ->orderBy('name')
+                ->get(['id', 'name']);
+
+        $accessibleWarehouseIds = $accessibleWarehouses->pluck('id')->map(fn ($value) => (int) $value)->all();
+        $selectedWarehouseId = ! empty($validated['warehouse_id']) ? (int) $validated['warehouse_id'] : null;
+
+        if ($selectedWarehouseId !== null && ! in_array($selectedWarehouseId, $accessibleWarehouseIds, true)) {
+            abort(403, 'You do not have access to the selected branch.');
+        }
+
+        $warehouseIds = $selectedWarehouseId !== null
+            ? [$selectedWarehouseId]
+            : ($user->is_all_warehouses ? null : $accessibleWarehouseIds);
         $recordUserId = $user->hasRecordView() ? null : (int) $user->id;
 
         $currentStock = (float) DB::table('product_warehouse')
@@ -66,75 +87,89 @@ class ProductHistoryController extends BaseController
             ->when(is_array($warehouseIds), fn ($query) => $query->whereIn('warehouse_id', $warehouseIds))
             ->sum('qte');
 
+        $effectiveAllowedTypes = $selectedWarehouseId !== null
+            ? array_values(array_diff($allowedTypes, ['product_created', 'pricing']))
+            : $allowedTypes;
+
         $queries = array_intersect_key(
-            $this->historyQueries($product, $warehouseIds, $recordUserId),
-            array_flip($allowedTypes)
+            $this->historyQueries($product, $warehouseIds, $recordUserId, $selectedWarehouseId),
+            array_flip($effectiveAllowedTypes)
         );
 
-        $historyUnion = $this->unionQueries(array_values($queries));
-        $historyWithBalance = DB::query()
-            ->fromSub($historyUnion, 'balance_source')
-            ->select('balance_source.*')
-            ->selectRaw(
-                '? - SUM(stock_effect) OVER () + SUM(stock_effect) OVER (ORDER BY occurred_at, source_id, event_type ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance_quantity',
-                [$currentStock]
+        if (empty($queries)) {
+            $totalRows = 0;
+            $rows = collect();
+            $eventCounts = collect();
+        } else {
+            $historyUnion = $this->unionQueries(array_values($queries));
+            $historyWithBalance = DB::query()
+                ->fromSub($historyUnion, 'balance_source')
+                ->select('balance_source.*')
+                ->selectRaw(
+                    '? - SUM(stock_effect) OVER () + SUM(stock_effect) OVER (ORDER BY occurred_at, source_id, event_type ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance_quantity',
+                    [$currentStock]
+                );
+            $history = DB::query()->fromSub($historyWithBalance, 'product_history');
+
+            if (! empty($validated['type'])) {
+                $history->where('event_type', $validated['type']);
+            }
+
+            $search = trim((string) ($validated['search'] ?? ''));
+            if ($search !== '') {
+                $history->where(function ($query) use ($search) {
+                    $like = '%'.$search.'%';
+                    $query->where('reference', 'like', $like)
+                        ->orWhere('warehouse_name', 'like', $like)
+                        ->orWhere('destination_warehouse_name', 'like', $like)
+                        ->orWhere('party_name', 'like', $like)
+                        ->orWhere('party_phone', 'like', $like)
+                        ->orWhere('performed_by', 'like', $like)
+                        ->orWhere('variant_name', 'like', $like)
+                        ->orWhere('notes', 'like', $like)
+                        ->orWhere('detail', 'like', $like)
+                        ->orWhere('status', 'like', $like)
+                        ->orWhere('event_type', 'like', $like);
+                });
+            }
+            if (! empty($validated['from'])) {
+                $history->whereDate('occurred_at', '>=', $validated['from']);
+            }
+            if (! empty($validated['to'])) {
+                $history->whereDate('occurred_at', '<=', $validated['to']);
+            }
+
+            $totalRows = (clone $history)->count();
+            $limit = (int) ($validated['limit'] ?? 25);
+            $page = (int) ($validated['page'] ?? 1);
+            $rawRows = $history
+                ->orderByDesc('occurred_at')
+                ->orderByDesc('source_id')
+                ->orderByDesc('event_type')
+                ->offset(($page - 1) * $limit)
+                ->limit($limit)
+                ->get();
+            $rows = $rawRows
+                ->map(fn ($row) => $this->formatRow(
+                    $row,
+                    $canViewCost,
+                    (string) ($row->party_phone ?? '')
+                ))
+                ->values();
+
+            $allQueries = array_intersect_key(
+                $this->historyQueries($product, $warehouseIds, $recordUserId, $selectedWarehouseId),
+                array_flip($effectiveAllowedTypes)
             );
-        $history = DB::query()->fromSub($historyWithBalance, 'product_history');
-
-        if (! empty($validated['type'])) {
-            $history->where('event_type', $validated['type']);
+            $allEvents = DB::query()->fromSub(
+                $this->unionQueries(array_values($allQueries)),
+                'all_product_history'
+            );
+            $eventCounts = (clone $allEvents)
+                ->select('event_type', DB::raw('COUNT(*) as total'))
+                ->groupBy('event_type')
+                ->pluck('total', 'event_type');
         }
-
-        if (! empty($validated['search'])) {
-            $search = $validated['search'];
-            $history->where(function ($query) use ($search) {
-                $query->where('reference', 'like', "%{$search}%")
-                    ->orWhere('warehouse_name', 'like', "%{$search}%")
-                    ->orWhere('destination_warehouse_name', 'like', "%{$search}%")
-                    ->orWhere('party_name', 'like', "%{$search}%")
-                    ->orWhere('performed_by', 'like', "%{$search}%")
-                    ->orWhere('variant_name', 'like', "%{$search}%")
-                    ->orWhere('notes', 'like', "%{$search}%");
-            });
-        }
-        if (! empty($validated['from'])) {
-            $history->whereDate('occurred_at', '>=', $validated['from']);
-        }
-        if (! empty($validated['to'])) {
-            $history->whereDate('occurred_at', '<=', $validated['to']);
-        }
-
-        $totalRows = (clone $history)->count();
-        $limit = (int) ($validated['limit'] ?? 25);
-        $page = (int) ($validated['page'] ?? 1);
-        $rawRows = $history
-            ->orderByDesc('occurred_at')
-            ->orderByDesc('source_id')
-            ->orderByDesc('event_type')
-            ->offset(($page - 1) * $limit)
-            ->limit($limit)
-            ->get();
-        $customerPhones = $this->customerPhonesForRows($rawRows);
-        $rows = $rawRows
-            ->map(fn ($row) => $this->formatRow(
-                $row,
-                $canViewCost,
-                $customerPhones[$row->event_type.':'.$row->source_id] ?? ''
-            ))
-            ->values();
-
-        $allQueries = array_intersect_key(
-            $this->historyQueries($product, $warehouseIds, $recordUserId),
-            array_flip($allowedTypes)
-        );
-        $allEvents = DB::query()->fromSub(
-            $this->unionQueries(array_values($allQueries)),
-            'all_product_history'
-        );
-        $eventCounts = (clone $allEvents)
-            ->select('event_type', DB::raw('COUNT(*) as total'))
-            ->groupBy('event_type')
-            ->pluck('total', 'event_type');
 
         $stockRows = DB::table('product_warehouse as pw')
             ->join('warehouses as w', 'w.id', '=', 'pw.warehouse_id')
@@ -183,6 +218,10 @@ class ProductHistoryController extends BaseController
                 'pricing_changes' => (int) ($eventCounts['pricing'] ?? 0),
             ],
             'stock' => $stockRows,
+            'warehouses' => $accessibleWarehouses->map(fn ($w) => [
+                'id' => (int) $w->id,
+                'name' => (string) $w->name,
+            ])->values(),
             'event_counts' => $eventCounts,
             'types' => collect($allowedTypes)->map(fn ($type) => [
                 'value' => $type,
@@ -194,7 +233,7 @@ class ProductHistoryController extends BaseController
     }
 
     /** @return array<string, Builder> */
-    private function historyQueries(Product $product, ?array $warehouseIds, ?int $recordUserId = null): array
+    private function historyQueries(Product $product, ?array $warehouseIds, ?int $recordUserId = null, ?int $selectedWarehouseId = null): array
     {
         $productId = (int) $product->id;
         $nullNumber = 'CAST(NULL AS DECIMAL(15,2))';
@@ -209,7 +248,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("'purchase' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN LOWER(h.statut)='received' AND COALESCE(h.inventory_already_received,0)=0 AND LOWER(COALESCE(h.purchase_source,'')) <> 'gate_pass' THEN d.quantity ELSE 0 END stock_effect, d.cost unit_cost, {$nullNumber} unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'supplier' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, CONCAT_WS(' | ',NULLIF(h.sales_tax_invoice_no,''),NULLIF(h.delivery_note_no,'')) detail, CONCAT('/app/purchases/detail/',h.id) link, d.company_rb_price company_rb_price, d.mrp_price mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'purchase' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN LOWER(h.statut)='received' AND COALESCE(h.inventory_already_received,0)=0 AND LOWER(COALESCE(h.purchase_source,'')) <> 'gate_pass' THEN d.quantity ELSE 0 END stock_effect, d.cost unit_cost, {$nullNumber} unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'supplier' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, CONCAT_WS(' | ',NULLIF(h.sales_tax_invoice_no,''),NULLIF(h.delivery_note_no,'')) detail, CONCAT('/app/purchases/detail/',h.id) link, d.company_rb_price company_rb_price, d.mrp_price mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $purchaseReturn = DB::table('purchase_return_details as d')
             ->join('purchase_returns as h', 'h.id', '=', 'd.purchase_return_id')
@@ -220,7 +259,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->whereNull('d.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("'purchase_return' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, -d.quantity stock_effect, d.cost unit_cost, {$nullNumber} unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'supplier' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/purchase_return/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'purchase_return' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, -d.quantity stock_effect, d.cost unit_cost, {$nullNumber} unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'supplier' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/purchase_return/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $sale = DB::table('sale_details as d')
             ->join('sales as h', 'h.id', '=', 'd.sale_id')
@@ -235,7 +274,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("'sale' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN LOWER(h.statut)='completed' AND sh.id IS NULL THEN -d.quantity ELSE 0 END stock_effect, {$nullNumber} unit_cost, d.price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, CONCAT('Payment: ',COALESCE(h.payment_statut,'-'),' | Shipping: ',COALESCE(h.shipping_status,'-')) detail, CONCAT('/app/sales/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'sale' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN LOWER(h.statut)='completed' AND sh.id IS NULL THEN -d.quantity ELSE 0 END stock_effect, {$nullNumber} unit_cost, d.price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, CONCAT('Payment: ',COALESCE(h.payment_statut,'-'),' | Shipping: ',COALESCE(h.shipping_status,'-')) detail, CONCAT('/app/sales/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $saleReturn = DB::table('sale_return_details as d')
             ->join('sale_returns as h', 'h.id', '=', 'd.sale_return_id')
@@ -246,7 +285,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("'sale_return' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, d.quantity stock_effect, {$nullNumber} unit_cost, d.price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/sale_return/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'sale_return' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, d.quantity stock_effect, {$nullNumber} unit_cost, d.price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/sale_return/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $shipment = DB::table('shipment_items as si')
             ->join('shipments as sh', 'sh.id', '=', 'si.shipment_id')
@@ -259,7 +298,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('sh.deleted_at')->whereNull('sale.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('sale.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('sale.warehouse_id', $warehouseIds))
-            ->selectRaw("'shipment' event_type, sh.id source_id, COALESCE(si.shipped_at,sh.created_at) occurred_at, sh.Ref reference, d.quantity quantity, -d.quantity stock_effect, {$nullNumber} unit_cost, {$nullNumber} unit_price, si.item_total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, CASE WHEN LOWER(sh.status)='delivered' THEN 'delivered' ELSE 'shipped' END status, sh.shipping_details notes, pv.name variant_name, CONCAT('Sale: ',sale.Ref,' | Delivery: ',REPLACE(COALESCE(si.delivery_method,sh.delivery_method,'-'),'_',' '),CASE WHEN COALESCE(si.driver_name,sh.driver_name,'')='' THEN '' ELSE CONCAT(' | Driver: ',COALESCE(si.driver_name,sh.driver_name)) END) detail, CONCAT('/app/sales/detail/',sale.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'shipment' event_type, sh.id source_id, COALESCE(si.shipped_at,sh.created_at) occurred_at, sh.Ref reference, d.quantity quantity, -d.quantity stock_effect, {$nullNumber} unit_cost, {$nullNumber} unit_price, si.item_total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, CASE WHEN LOWER(sh.status)='delivered' THEN 'delivered' ELSE 'shipped' END status, sh.shipping_details notes, pv.name variant_name, CONCAT('Sale: ',sale.Ref,' | Delivery: ',REPLACE(COALESCE(si.delivery_method,sh.delivery_method,'-'),'_',' '),CASE WHEN COALESCE(si.driver_name,sh.driver_name,'')='' THEN '' ELSE CONCAT(' | Driver: ',COALESCE(si.driver_name,sh.driver_name)) END) detail, CONCAT('/app/sales/detail/',sale.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $adjustment = DB::table('adjustment_details as d')
             ->join('adjustments as h', 'h.id', '=', 'd.adjustment_id')
@@ -269,7 +308,11 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("CASE WHEN LOWER(COALESCE(h.notes,'')) LIKE 'opening stock%' THEN 'opening_stock' ELSE 'stock_adjustment' END event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN LOWER(d.type)='add' THEN d.quantity ELSE -d.quantity END stock_effect, {$nullNumber} unit_cost, {$nullNumber} unit_price, {$nullNumber} total, w.name warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, d.type status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/adjustments/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("CASE WHEN LOWER(COALESCE(h.notes,'')) LIKE 'opening stock%' THEN 'opening_stock' ELSE 'stock_adjustment' END event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN LOWER(d.type)='add' THEN d.quantity ELSE -d.quantity END stock_effect, {$nullNumber} unit_cost, {$nullNumber} unit_price, {$nullNumber} total, w.name warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_phone, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, d.type status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/adjustments/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+
+        $transferStockEffectSql = $selectedWarehouseId !== null
+            ? "CASE WHEN h.from_warehouse_id = {$selectedWarehouseId} AND h.to_warehouse_id <> {$selectedWarehouseId} THEN -d.quantity WHEN h.to_warehouse_id = {$selectedWarehouseId} AND h.from_warehouse_id <> {$selectedWarehouseId} THEN d.quantity ELSE 0 END"
+            : '0';
 
         $transfer = DB::table('transfer_details as d')
             ->join('transfers as h', 'h.id', '=', 'd.transfer_id')
@@ -282,7 +325,7 @@ class ProductHistoryController extends BaseController
             ->when(is_array($warehouseIds), fn ($q) => $q->where(function ($scope) use ($warehouseIds) {
                 $scope->whereIn('h.from_warehouse_id', $warehouseIds)->orWhereIn('h.to_warehouse_id', $warehouseIds);
             }))
-            ->selectRaw("'transfer' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, 0 stock_effect, d.cost unit_cost, {$nullNumber} unit_price, d.total total, w.name warehouse_name, dw.name destination_warehouse_name, {$nullText} party_name, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, COALESCE(h.approval_status,h.statut) status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/transfers/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'transfer' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, {$transferStockEffectSql} stock_effect, d.cost unit_cost, {$nullNumber} unit_price, d.total total, w.name warehouse_name, dw.name destination_warehouse_name, {$nullText} party_name, {$nullText} party_phone, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, COALESCE(h.approval_status,h.statut) status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/transfers/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $damage = DB::table('damage_details as d')
             ->join('damages as h', 'h.id', '=', 'd.damage_id')
@@ -292,7 +335,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("'damage' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, -d.quantity stock_effect, {$nullNumber} unit_cost, {$nullNumber} unit_price, {$nullNumber} total, w.name warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, 'recorded' status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/damages/edit/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'damage' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, -d.quantity stock_effect, {$nullNumber} unit_cost, {$nullNumber} unit_price, {$nullNumber} total, w.name warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_phone, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, 'recorded' status, h.notes notes, pv.name variant_name, {$nullText} detail, CONCAT('/app/damages/edit/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $pricing = DB::table('pricing_level_details as d')
             ->join('pricing_levels as h', 'h.id', '=', 'd.pricing_level_id')
@@ -300,7 +343,7 @@ class ProductHistoryController extends BaseController
             ->leftJoin('product_variants as pv', 'pv.id', '=', 'd.product_variant_id')
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
-            ->selectRaw("'pricing' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, CONCAT('PL-',h.id) reference, {$nullNumber} quantity, 0 stock_effect, d.cost unit_cost, d.price unit_price, {$nullNumber} total, {$nullText} warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, 'updated' status, {$nullText} notes, pv.name variant_name, 'Pricing level update' detail, CONCAT('/app/pricing-levels/edit/',h.id) link, d.company_rb_price company_rb_price, d.mrp_price mrp_price, d.fix_price fix_price, d.wholesale_price wholesale_price, d.min_price min_price");
+            ->selectRaw("'pricing' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, CONCAT('PL-',h.id) reference, {$nullNumber} quantity, 0 stock_effect, d.cost unit_cost, d.price unit_price, {$nullNumber} total, {$nullText} warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_phone, {$nullText} party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, 'updated' status, {$nullText} notes, pv.name variant_name, 'Pricing level update' detail, CONCAT('/app/pricing-levels/edit/',h.id) link, d.company_rb_price company_rb_price, d.mrp_price mrp_price, d.fix_price fix_price, d.wholesale_price wholesale_price, d.min_price min_price");
 
         $quotation = DB::table('quotation_details as d')
             ->join('quotations as h', 'h.id', '=', 'd.quotation_id')
@@ -311,7 +354,7 @@ class ProductHistoryController extends BaseController
             ->whereNull('h.deleted_at')->where('d.product_id', $productId)
             ->when($recordUserId, fn ($q) => $q->where('h.user_id', $recordUserId))
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('h.warehouse_id', $warehouseIds))
-            ->selectRaw("'quotation' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, 0 stock_effect, {$nullNumber} unit_cost, d.price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, 'No stock movement' detail, CONCAT('/app/quotations/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'quotation' event_type, h.id source_id, COALESCE(CONCAT(h.date,' ',COALESCE(h.time,'00:00:00')),h.created_at) occurred_at, h.Ref reference, d.quantity quantity, 0 stock_effect, {$nullNumber} unit_cost, d.price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'customer' party_type, COALESCE(NULLIF(CONCAT_WS(' ',u.firstname,u.lastname),''),u.username) performed_by, h.statut status, h.notes notes, pv.name variant_name, 'No stock movement' detail, CONCAT('/app/quotations/detail/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
         $serviceJob = DB::table('service_job_items as d')
             ->join('service_jobs as h', 'h.id', '=', 'd.service_job_id')
@@ -320,9 +363,9 @@ class ProductHistoryController extends BaseController
             ->leftJoin('product_variants as pv', 'pv.id', '=', 'd.product_variant_id')
             ->whereNull('h.deleted_at')->whereNull('d.deleted_at')->where('d.product_id', $productId)
             ->when(is_array($warehouseIds), fn ($q) => $q->whereIn('d.warehouse_id', $warehouseIds))
-            ->selectRaw("'service_job' event_type, h.id source_id, COALESCE(h.delivered_at,h.completed_at,h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN d.stock_deducted=1 THEN -d.quantity ELSE 0 END stock_effect, {$nullNumber} unit_cost, d.unit_price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, 'customer' party_type, {$nullText} performed_by, h.status status, COALESCE(d.notes,h.notes) notes, pv.name variant_name, CONCAT('Item type: ',COALESCE(d.type,'-')) detail, CONCAT('/app/service/jobs/details/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
+            ->selectRaw("'service_job' event_type, h.id source_id, COALESCE(h.delivered_at,h.completed_at,h.created_at) occurred_at, h.Ref reference, d.quantity quantity, CASE WHEN d.stock_deducted=1 THEN -d.quantity ELSE 0 END stock_effect, {$nullNumber} unit_cost, d.unit_price unit_price, d.total total, w.name warehouse_name, {$nullText} destination_warehouse_name, party.name party_name, party.phone party_phone, 'customer' party_type, {$nullText} performed_by, h.status status, COALESCE(d.notes,h.notes) notes, pv.name variant_name, CONCAT('Item type: ',COALESCE(d.type,'-')) detail, CONCAT('/app/service/jobs/details/',h.id) link, {$nullNumber} company_rb_price, {$nullNumber} mrp_price, {$nullNumber} fix_price, {$nullNumber} wholesale_price, {$nullNumber} min_price");
 
-        $created = DB::query()->selectRaw("'product_created' event_type, ? source_id, ? occurred_at, ? reference, {$nullNumber} quantity, 0 stock_effect, ? unit_cost, ? unit_price, {$nullNumber} total, {$nullText} warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_type, {$nullText} performed_by, ? status, ? notes, {$nullText} variant_name, 'Product catalogue record created' detail, ? link, ? company_rb_price, ? mrp_price, ? fix_price, ? wholesale_price, ? min_price", [
+        $created = DB::query()->selectRaw("'product_created' event_type, ? source_id, ? occurred_at, ? reference, {$nullNumber} quantity, 0 stock_effect, ? unit_cost, ? unit_price, {$nullNumber} total, {$nullText} warehouse_name, {$nullText} destination_warehouse_name, {$nullText} party_name, {$nullText} party_phone, {$nullText} party_type, {$nullText} performed_by, ? status, ? notes, {$nullText} variant_name, 'Product catalogue record created' detail, ? link, ? company_rb_price, ? mrp_price, ? fix_price, ? wholesale_price, ? min_price", [
             $product->id,
             optional($product->created_at)->toDateTimeString(),
             $product->code,
@@ -389,6 +432,7 @@ class ProductHistoryController extends BaseController
                 $text('warehouse_name'),
                 $text('destination_warehouse_name'),
                 $text('party_name'),
+                $text('party_phone'),
                 $text('party_type'),
                 $text('performed_by'),
                 $text('status'),
