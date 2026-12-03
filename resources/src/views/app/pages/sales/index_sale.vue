@@ -780,6 +780,7 @@
                       <th class="text-center">Select</th>
                       <th>Product</th>
                       <th>Code</th>
+                      <th class="text-right">Available Qty</th>
                       <th class="text-right">Remaining</th>
                       <th style="width:130px">Qty to Pick</th>
                       <th class="text-right">Item Total</th>
@@ -804,6 +805,16 @@
                       </td>
                       <td class="align-middle font-weight-bold">{{ item.product_name }}</td>
                       <td class="align-middle">{{ item.product_code || '—' }}</td>
+                      <td class="text-right align-middle text-nowrap">
+                        <span
+                          v-if="item.available_quantity !== null && item.available_quantity !== undefined"
+                          class="font-weight-bold"
+                          :class="Number(item.available_quantity) >= Number(item.quantity) ? 'text-success' : 'text-danger'"
+                        >
+                          {{ formatNumber(item.available_quantity, 2).replace(/\.00$/, '') }}<span v-if="item.unit_name"> {{ item.unit_name }}</span>
+                        </span>
+                        <span v-else class="text-muted">N/A</span>
+                      </td>
                       <td class="text-right align-middle">{{ formatNumber(item.quantity, 0) }}</td>
                       <td><b-form-input v-model.number="shipmentQuantities[item.sale_detail_id]" type="number" min="1" :max="shipmentItemMaxQuantity(item)" step="1" size="sm" :disabled="shipmentItemDisabled(item)" @blur="normalizeShipmentQuantity(item)" /></td>
                       <td class="text-right align-middle">{{ shipmentMoney(item.item_total) }}</td>
@@ -828,7 +839,7 @@
                       </td>
                     </tr>
                     <tr v-if="!remainingShipmentItems.length">
-                      <td colspan="9" class="text-center text-muted py-4">All sale items have already been delivered.</td>
+                      <td colspan="10" class="text-center text-muted py-4">All sale items have already been delivered.</td>
                     </tr>
                   </tbody>
                 </table>

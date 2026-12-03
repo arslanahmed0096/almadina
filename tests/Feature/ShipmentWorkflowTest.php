@@ -100,6 +100,50 @@ class ShipmentWorkflowTest extends TestCase
         $this->assertSame('ordered', $sale->fresh()->statut);
     }
 
+    public function test_fully_paid_discounted_partial_deliveries_do_not_leave_rounding_cent_outstanding(): void
+    {
+        // Reproduces real-world rounding drift: discounted GrandTotal = 188,500.00 fully paid,
+        // customer has 0 credit limit, last line has qty 2 split 1 + 1 across two deliveries.
+        [$sale, $detailIds] = $this->seedSale([15000, 32500, 92000, 41000, 5000, 7000], 188500.00, 188500.00, 0);
+        DB::table('sale_details')->where('id', $detailIds[3])->update(['quantity' => 2]);
+        DB::table('sale_details')->where('id', $detailIds[4])->update(['quantity' => 2]);
+        DB::table('sale_details')->where('id', $detailIds[5])->update(['quantity' => 2]);
+
+        $service = app(ShipmentEligibilityService::class);
+
+        // First delivery: ship lines 0..4 in full, and 1 of 2 units of line 5 (plus simulate legacy +0.02 rounding drift)
+        $service->shipSelectedItems($sale->fresh(), $detailIds, [
+            'quantities' => [
+                $detailIds[0] => 1,
+                $detailIds[1] => 1,
+                $detailIds[2] => 1,
+                $detailIds[3] => 2,
+                $detailIds[4] => 2,
+                $detailIds[5] => 1,
+            ],
+        ], 1);
+
+        // Even if an earlier shipment_item rounded up by +0.02 in item_total and paid_amount:
+        DB::table('shipment_items')->where('sale_detail_id', $detailIds[5])->update([
+            'item_total' => DB::raw('item_total + 0.02'),
+            'paid_amount' => DB::raw('paid_amount + 0.02'),
+        ]);
+
+        $state = $service->forSale($sale->fresh());
+        $this->assertCount(1, $state['items']);
+        $lastItem = $state['items'][0];
+        $this->assertSame(0.0, (float) $lastItem['outstanding_amount']);
+        $this->assertTrue($lastItem['eligible']);
+        $this->assertSame('paid', $lastItem['eligibility_type']);
+
+        // Shipping the final unit succeeds with 0 credit limit and completes the sale
+        $final = $service->shipSelectedItems($sale->fresh(), [$detailIds[5]], [
+            'quantities' => [$detailIds[5] => 1],
+        ], 1);
+        $this->assertTrue($final['all_shipped']);
+        $this->assertSame('completed', $sale->fresh()->statut);
+    }
+
     public function test_combined_credit_failure_rolls_back_every_shipment_change(): void
     {
         [$sale, $detailIds] = $this->seedSale([6000, 5000], 11000, 0, 10000);

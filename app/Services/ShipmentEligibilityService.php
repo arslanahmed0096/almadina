@@ -54,6 +54,8 @@ class ShipmentEligibilityService
         // first. The remaining paid pool can fund any one unshipped item; it is not
         // permanently tied to the earliest sale-detail row.
         $allocations = $this->allocateSalePayments($sale, $shippedIds->all());
+        $remainingTotalsCents = $this->remainingItemTotalsCents($sale, $allocations, $shippedItems);
+        $availableStockByDetail = $this->availableQuantitiesForSale($sale);
         $availablePaidCents = max(0, $this->toCents($sale->paid_amount) - $shippedItems->sum(
             fn ($item) => $this->toCents($item->paid_amount ?? 0)
         ));
@@ -71,15 +73,16 @@ class ShipmentEligibilityService
             $shippedQuantity = min($orderedQuantity, (float) ($shippedItem->quantity ?? ($shippedItem ? $orderedQuantity : 0)));
             $remainingQuantity = max(0, $orderedQuantity - $shippedQuantity);
             $isShipped = $remainingQuantity <= 0.000001;
-            $remainingRatio = $orderedQuantity > 0 ? $remainingQuantity / $orderedQuantity : 0;
-            $allocation['item_total'] = round((float) $allocation['item_total'] * $remainingRatio, 2);
             if (! $isShipped) {
-                // Evaluate every remaining line against the same uncommitted payment
-                // pool. Combined selections are checked separately on submit.
-                $itemTotalCents = $this->toCents($allocation['item_total']);
+                // Use the exact reconciled remaining total so partial deliveries never
+                // accumulate +/-0.01 rounding drift across splits.
+                $itemTotalCents = $remainingTotalsCents[(int) $detail->id] ?? 0;
                 $itemPaidCents = min($itemTotalCents, $availablePaidCents);
+                $allocation['item_total'] = $this->fromCents($itemTotalCents);
                 $allocation['paid_amount'] = $this->fromCents($itemPaidCents);
-                $allocation['outstanding_amount'] = $this->fromCents($itemTotalCents - $itemPaidCents);
+                $allocation['outstanding_amount'] = $this->fromCents(max(0, $itemTotalCents - $itemPaidCents));
+            } else {
+                $allocation['item_total'] = 0.0;
             }
             $eligibility = $this->evaluateItemEligibility(
                 $allocation['outstanding_amount'],
@@ -114,6 +117,7 @@ class ShipmentEligibilityService
                     'additional_required' => 0.0,
                 ];
             }
+            $stockInfo = $availableStockByDetail[(int) $detail->id] ?? ['available_quantity' => null, 'unit_name' => ''];
             $items[] = array_merge($allocation, $eligibility, [
                 'sale_detail_id' => (int) $detail->id,
                 'product_name' => trim(($product->name ?? 'Deleted product').($variant ? ' - '.$variant->name : '')),
@@ -122,6 +126,8 @@ class ShipmentEligibilityService
                 'ordered_quantity' => $orderedQuantity,
                 'shipped_quantity' => $shippedQuantity,
                 'remaining_quantity' => $remainingQuantity,
+                'available_quantity' => $stockInfo['available_quantity'],
+                'unit_name' => $stockInfo['unit_name'],
                 'is_shipped' => $isShipped,
                 'shipped_at' => $this->shippedAt($sale, (int) $detail->id),
                 'delivery_method' => $isShipped
@@ -350,10 +356,15 @@ class ShipmentEligibilityService
                 ->values()
                 ->all();
             $allocations = $this->allocateSalePayments($lockedSale, $allocationPriority);
+            $remainingTotalsCents = $this->remainingItemTotalsCents($lockedSale, $allocations, $existingByDetail);
+            $availablePaidCents = max(0, $this->toCents($lockedSale->paid_amount) - (int) $existingShipmentItems->sum(
+                fn ($item) => $this->toCents($item->paid_amount ?? 0)
+            ));
             $credit = $this->calculateCustomerAvailableCredit($client, $lockedSale);
             $overdueInvoices = app(CustomerCreditService::class)->overdueInvoices($client);
             $creditRequiredCents = 0;
             $selectedOutstanding = [];
+            $pickedFinancials = [];
             foreach ($selectedDetails as $detail) {
                 if (! $detail->product || $detail->product->deleted_at || ! $detail->product->is_active
                     || ($detail->productVariant && $detail->productVariant->deleted_at)) {
@@ -361,8 +372,31 @@ class ShipmentEligibilityService
                         'sale_detail_ids' => ['A selected product is archived, deleted, or inactive and cannot be shipped.'],
                     ]);
                 }
-                $ratio = (float) $detail->quantity > 0 ? $pickedQuantities[(int) $detail->id] / (float) $detail->quantity : 0;
-                $outstanding = round((float) $allocations[(int) $detail->id]['outstanding_amount'] * $ratio, 2);
+                $detailId = (int) $detail->id;
+                $existing = $existingByDetail->get($detailId);
+                $alreadyShipped = (float) ($existing->quantity ?? ($existing ? $detail->quantity : 0));
+                $remaining = max(0.0, (float) $detail->quantity - $alreadyShipped);
+                $picked = $pickedQuantities[$detailId];
+                $remainingTotalCents = $remainingTotalsCents[$detailId] ?? 0;
+
+                if ($picked + 0.000001 >= $remaining) {
+                    $pickedTotalCents = $remainingTotalCents;
+                } else {
+                    $pickedTotalCents = $remaining > 0
+                        ? (int) round($remainingTotalCents * ($picked / $remaining), 0, PHP_ROUND_HALF_UP)
+                        : 0;
+                }
+                $pickedPaidCents = min($pickedTotalCents, $availablePaidCents);
+                $availablePaidCents -= $pickedPaidCents;
+                $pickedOutstandingCents = max(0, $pickedTotalCents - $pickedPaidCents);
+
+                $pickedFinancials[$detailId] = [
+                    'item_total' => $this->fromCents($pickedTotalCents),
+                    'paid_amount' => $this->fromCents($pickedPaidCents),
+                    'outstanding_amount' => $this->fromCents($pickedOutstandingCents),
+                ];
+
+                $outstanding = $pickedFinancials[$detailId]['outstanding_amount'];
                 $selectedOutstanding[] = $outstanding;
                 if ((float) $outstanding > 0.009 && $overdueInvoices->isNotEmpty()) {
                     $overdue = $overdueInvoices->first();
@@ -376,7 +410,7 @@ class ShipmentEligibilityService
                         'sale_detail_ids' => [$evaluation['eligibility_message']],
                     ]);
                 }
-                $creditRequiredCents += $this->toCents($outstanding);
+                $creditRequiredCents += $pickedOutstandingCents;
             }
 
             if (! $this->selectionFitsAvailableCredit($selectedOutstanding, $credit['available_credit'], $credit['unlimited'])) {
@@ -408,13 +442,12 @@ class ShipmentEligibilityService
 
             $inventoryWasAlreadyConsumed = $lockedSale->statut === 'completed';
             foreach ($selectedDetails as $detail) {
-                $allocation = $allocations[(int) $detail->id];
-                $pickedQuantity = $pickedQuantities[(int) $detail->id];
-                $existingItem = $existingByDetail->get((int) $detail->id);
-                $ratio = (float) $detail->quantity > 0 ? $pickedQuantity / (float) $detail->quantity : 0;
-                $pickedTotal = round((float) $allocation['item_total'] * $ratio, 2);
-                $pickedPaid = min($pickedTotal, round((float) $allocation['paid_amount'] * $ratio, 2));
-                $pickedOutstanding = max(0, $pickedTotal - $pickedPaid);
+                $detailId = (int) $detail->id;
+                $pickedQuantity = $pickedQuantities[$detailId];
+                $existingItem = $existingByDetail->get($detailId);
+                $pickedTotal = $pickedFinancials[$detailId]['item_total'];
+                $pickedPaid = $pickedFinancials[$detailId]['paid_amount'];
+                $pickedOutstanding = $pickedFinancials[$detailId]['outstanding_amount'];
                 ShipmentItem::updateOrCreate(['sale_detail_id' => $detail->id], [
                     'shipment_id' => $shipment->id,
                     'quantity' => (float) ($existingItem->quantity ?? 0) + $pickedQuantity,
@@ -423,10 +456,10 @@ class ShipmentEligibilityService
                     'driver_name' => ($attributes['delivery_method'] ?? 'self_delivery') === 'almadina_driver'
                         ? ($attributes['driver_name'] ?? null)
                         : null,
-                    'item_total' => (float) ($existingItem->item_total ?? 0) + $pickedTotal,
-                    'paid_amount' => (float) ($existingItem->paid_amount ?? 0) + $pickedPaid,
-                    'outstanding_amount' => (float) ($existingItem->outstanding_amount ?? 0) + $pickedOutstanding,
-                    'credit_amount' => (float) ($existingItem->credit_amount ?? 0) + $pickedOutstanding,
+                    'item_total' => round((float) ($existingItem->item_total ?? 0) + $pickedTotal, 2),
+                    'paid_amount' => round((float) ($existingItem->paid_amount ?? 0) + $pickedPaid, 2),
+                    'outstanding_amount' => round((float) ($existingItem->outstanding_amount ?? 0) + $pickedOutstanding, 2),
+                    'credit_amount' => round((float) ($existingItem->credit_amount ?? 0) + $pickedOutstanding, 2),
                     'shipped_at' => now(),
                 ]);
 
@@ -548,6 +581,123 @@ class ShipmentEligibilityService
         }
 
         return $this->fromCents($reservedCents);
+    }
+
+    /**
+     * Reconcile remaining unshipped item totals so that:
+     *   SUM(already shipped item totals) + SUM(remaining item totals) === GrandTotal.
+     * This prevents +/-0.01 rounding drift across partial deliveries from creating
+     * phantom outstanding balances on fully-paid sales.
+     *
+     * @return array<int, int> map of sale_detail_id => remaining total in cents
+     */
+    private function remainingItemTotalsCents(Sale $sale, array $allocations, Collection $shippedItems): array
+    {
+        $rawRemaining = [];
+        $unshippedDetailIds = [];
+
+        foreach ($sale->details as $detail) {
+            $detailId = (int) $detail->id;
+            $orderedQuantity = (float) $detail->quantity;
+            $shippedItem = $shippedItems->get($detailId);
+            $shippedQuantity = min($orderedQuantity, (float) ($shippedItem->quantity ?? ($shippedItem ? $orderedQuantity : 0)));
+            $remainingQuantity = max(0.0, $orderedQuantity - $shippedQuantity);
+
+            if ($remainingQuantity <= 0.000001) {
+                continue;
+            }
+
+            $fullLineCents = $this->toCents($allocations[$detailId]['item_total'] ?? 0);
+            if ($shippedItem && $shippedQuantity > 0.000001) {
+                $alreadyBilledCents = $this->toCents($shippedItem->item_total ?? 0);
+                $lineRemainingCents = max(0, $fullLineCents - $alreadyBilledCents);
+            } else {
+                $lineRemainingCents = $fullLineCents;
+            }
+
+            $unshippedDetailIds[] = $detailId;
+            $rawRemaining[] = $lineRemainingCents;
+        }
+
+        if (empty($unshippedDetailIds)) {
+            return [];
+        }
+
+        $totalShippedItemCents = (int) $shippedItems->sum(
+            fn ($item) => $this->toCents($item->item_total ?? 0)
+        );
+        $remainingSaleCents = max(0, $this->toCents($sale->GrandTotal) - $totalShippedItemCents);
+        $reconciled = $this->reconcileItemTotals($rawRemaining, $remainingSaleCents);
+
+        $result = [];
+        foreach ($unshippedDetailIds as $index => $detailId) {
+            $result[$detailId] = $reconciled[$index] ?? 0;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Load current available warehouse stock for every sale line in the sale's warehouse.
+     *
+     * @return array<int, array{available_quantity: ?float, unit_name: string}>
+     */
+    private function availableQuantitiesForSale(Sale $sale): array
+    {
+        if (! Schema::hasTable('product_warehouse') || ! $sale->warehouse_id) {
+            return [];
+        }
+
+        $productIds = $sale->details->pluck('product_id')->filter()->unique()->values();
+        if ($productIds->isEmpty()) {
+            return [];
+        }
+
+        $stockMap = product_warehouse::whereNull('deleted_at')
+            ->where('warehouse_id', $sale->warehouse_id)
+            ->whereIn('product_id', $productIds)
+            ->get(['product_id', 'product_variant_id', 'qte'])
+            ->keyBy(fn ($row) => ((int) $row->product_id).':'.($row->product_variant_id ? (int) $row->product_variant_id : 'null'));
+
+        $unitIds = $sale->details
+            ->map(fn ($d) => $d->sale_unit_id ?: optional($d->product)->unit_sale_id)
+            ->filter()
+            ->unique()
+            ->values();
+        $units = Schema::hasTable('units') && $unitIds->isNotEmpty()
+            ? Unit::whereIn('id', $unitIds)->get(['id', 'ShortName', 'operator', 'operator_value'])->keyBy('id')
+            : collect();
+
+        $result = [];
+        foreach ($sale->details as $detail) {
+            $product = $detail->product;
+            if ($product && $product->type === 'is_service') {
+                $result[(int) $detail->id] = [
+                    'available_quantity' => null,
+                    'unit_name' => '',
+                ];
+                continue;
+            }
+
+            $key = ((int) $detail->product_id).':'.($detail->product_variant_id ? (int) $detail->product_variant_id : 'null');
+            $baseQte = (float) (optional($stockMap->get($key))->qte ?? 0);
+
+            $unitId = $detail->sale_unit_id ?: optional($product)->unit_sale_id;
+            $unit = $unitId ? $units->get($unitId) : null;
+            $available = $baseQte;
+            if ($unit && (float) $unit->operator_value > 0) {
+                $available = $unit->operator === '/'
+                    ? $baseQte * (float) $unit->operator_value
+                    : $baseQte / (float) $unit->operator_value;
+            }
+
+            $result[(int) $detail->id] = [
+                'available_quantity' => round($available, 2),
+                'unit_name' => (string) (optional($unit)->ShortName ?? ''),
+            ];
+        }
+
+        return $result;
     }
 
     private function reconcileItemTotals(array $rawTotals, int $saleTotal): array
