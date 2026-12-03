@@ -3535,6 +3535,7 @@ export default {
         { id: 'header', labelKey: 'Dashboard_Header' },
         { id: 'stat_cards_1', labelKey: 'Dashboard_Stat_Cards_1' },
         { id: 'stat_cards_2', labelKey: 'Dashboard_Stat_Cards_2' },
+        { id: 'table_supplier_aging', labelKey: 'Dashboard_Supplier_Aging', label: 'Supplier Aging & Payment Plan' },
         { id: 'chart_sales_purchases', labelKey: 'Dashboard_Chart_Sales_Purchases', label: 'Daily Sales & Sale Returns' },
         { id: 'daily_purchases_returns', labelKey: 'Dashboard_Daily_Purchases_Returns', label: 'Daily Purchases & Purchase Returns' },
         { id: 'chart_top_selling', labelKey: 'Dashboard_Chart_Top_Selling' },

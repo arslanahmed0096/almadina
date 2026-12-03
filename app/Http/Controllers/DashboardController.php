@@ -73,6 +73,7 @@ class DashboardController extends Controller
             ? Carbon::parse($request->to)->toDateString()
             : $due_from;
         $today_due_customers = $this->TodaysDueCustomers($warehouse_id, $array_warehouses_id, $due_from, $due_to);
+        $supplier_aging = $this->SupplierAgingSummary($warehouse_id, $array_warehouses_id, $due_from, $due_to);
 
         return response()->json([
             'warehouses' => $warehouses,
@@ -90,8 +91,304 @@ class DashboardController extends Controller
             'daily_purchase_returns' => $daily_purchases_and_returns['returns'],
             'today_due_date' => $due_from === $due_to ? $due_from : ($due_from.' to '.$due_to),
             'today_due_customers' => $today_due_customers,
+            'supplier_aging' => $supplier_aging,
         ]);
 
+    }
+
+    public function SupplierAgingSummary($warehouse_id, array $array_warehouses_id, $from = null, $to = null): array
+    {
+        $today = Carbon::today(config('app.timezone'))->startOfDay();
+        $rangeStart = ! empty($from) ? Carbon::parse($from)->startOfDay() : $today->copy();
+        $rangeEnd = ! empty($to) ? Carbon::parse($to)->startOfDay() : $rangeStart->copy();
+        if ($rangeStart->gt($rangeEnd)) {
+            [$rangeStart, $rangeEnd] = [$rangeEnd, $rangeStart];
+        }
+
+        $warehouseId = (int) $warehouse_id;
+        $empty = [
+            'as_of' => $today->toDateString(),
+            'range_label' => $rangeStart->isSameDay($rangeEnd)
+                ? $rangeStart->toDateString()
+                : ($rangeStart->toDateString().' to '.$rangeEnd->toDateString()),
+            'summary' => [
+                'due_today_amount' => 0.0,
+                'due_today_invoices' => 0,
+                'due_today_suppliers' => 0,
+                'due_in_range_amount' => 0.0,
+                'due_in_range_invoices' => 0,
+                'overdue_amount' => 0.0,
+                'overdue_invoices' => 0,
+                'overdue_suppliers' => 0,
+                'payable_now_amount' => 0.0,
+                'payable_now_invoices' => 0,
+                'payable_now_suppliers' => 0,
+                'upcoming_7d_amount' => 0.0,
+                'upcoming_7d_invoices' => 0,
+                'total_outstanding' => 0.0,
+                'total_invoices' => 0,
+                'total_suppliers' => 0,
+            ],
+            'suppliers' => [],
+        ];
+
+        if ($warehouseId === 0 && empty($array_warehouses_id)) {
+            return $empty;
+        }
+
+        $hasDueDays = Schema::hasColumn('purchases', 'payment_due_days');
+        $hasDueDate = Schema::hasColumn('purchases', 'payment_due_date');
+        $hasTaxInvNo = Schema::hasColumn('purchases', 'sales_tax_invoice_no');
+        $hasOpeningBalance = Schema::hasColumn('providers', 'opening_balance');
+
+        $selectColumns = [
+            'purchases.id',
+            'purchases.Ref',
+            'purchases.date',
+            'purchases.provider_id',
+            'purchases.warehouse_id',
+            'purchases.GrandTotal',
+            'purchases.paid_amount',
+            'providers.name as supplier_name',
+            'providers.phone as supplier_phone',
+            'warehouses.name as warehouse_name',
+        ];
+        if ($hasDueDays) {
+            $selectColumns[] = 'purchases.payment_due_days';
+        }
+        if ($hasDueDate) {
+            $selectColumns[] = 'purchases.payment_due_date';
+        }
+        if ($hasTaxInvNo) {
+            $selectColumns[] = 'purchases.sales_tax_invoice_no';
+        }
+        if ($hasOpeningBalance) {
+            $selectColumns[] = 'providers.opening_balance as supplier_opening_balance';
+        }
+
+        $purchases = DB::table('purchases')
+            ->join('providers', 'providers.id', '=', 'purchases.provider_id')
+            ->leftJoin('warehouses', 'warehouses.id', '=', 'purchases.warehouse_id')
+            ->whereNull('purchases.deleted_at')
+            ->whereNull('providers.deleted_at')
+            ->where('purchases.statut', 'received')
+            ->when(
+                $warehouseId !== 0,
+                fn ($query) => $query->where('purchases.warehouse_id', $warehouseId),
+                fn ($query) => $query->whereIn('purchases.warehouse_id', $array_warehouses_id)
+            )
+            ->select($selectColumns)
+            ->orderBy('providers.name')
+            ->orderBy('purchases.date')
+            ->orderBy('purchases.id')
+            ->get();
+
+        if ($purchases->isEmpty()) {
+            return $empty;
+        }
+
+        $purchaseIds = $purchases->pluck('id');
+        $paidByPurchase = Schema::hasTable('payment_purchases')
+            ? DB::table('payment_purchases')
+                ->whereNull('deleted_at')
+                ->whereIn('purchase_id', $purchaseIds)
+                ->groupBy('purchase_id')
+                ->selectRaw('purchase_id, SUM(montant) as paid_amount')
+                ->pluck('paid_amount', 'purchase_id')
+            : collect();
+
+        $upcomingCutoff = $today->copy()->addDays(7);
+        $grouped = [];
+
+        foreach ($purchases as $purchase) {
+            $grandTotal = round((float) $purchase->GrandTotal, 2);
+            $paid = $paidByPurchase->has($purchase->id)
+                ? round((float) $paidByPurchase->get($purchase->id), 2)
+                : round((float) ($purchase->paid_amount ?? 0), 2);
+            $outstanding = round(max(0, $grandTotal - $paid), 2);
+            if ($outstanding <= 0.009) {
+                continue;
+            }
+
+            $purchaseDate = Carbon::parse($purchase->date)->startOfDay();
+            $termsDays = ($hasDueDays && $purchase->payment_due_days !== null)
+                ? (int) $purchase->payment_due_days
+                : 15;
+            $dueDate = ($hasDueDate && ! empty($purchase->payment_due_date))
+                ? Carbon::parse($purchase->payment_due_date)->startOfDay()
+                : $purchaseDate->copy()->addDays($termsDays);
+
+            $isDueToday = $dueDate->isSameDay($today);
+            $isDueInRange = $dueDate->betweenIncluded($rangeStart, $rangeEnd);
+            $isOverdue = $dueDate->lt($today);
+            $isUpcoming7d = $dueDate->gt($today) && $dueDate->lte($upcomingCutoff);
+            $daysOverdue = $isOverdue ? (int) $dueDate->diffInDays($today) : 0;
+            $daysUntilDue = $dueDate->gt($today) ? (int) $today->diffInDays($dueDate) : 0;
+            $invoiceAgeDays = $purchaseDate->lte($today) ? (int) $purchaseDate->diffInDays($today) : 0;
+
+            if ($isDueToday) {
+                $bucket = 'due_today';
+                $statusLabel = 'Due Today';
+            } elseif ($isOverdue) {
+                $bucket = 'overdue';
+                $statusLabel = 'Overdue by '.$daysOverdue.' '.($daysOverdue === 1 ? 'day' : 'days');
+            } else {
+                $bucket = 'upcoming';
+                $statusLabel = 'Due in '.$daysUntilDue.' '.($daysUntilDue === 1 ? 'day' : 'days');
+            }
+
+            $supplierId = (int) $purchase->provider_id;
+            if (! isset($grouped[$supplierId])) {
+                $grouped[$supplierId] = [
+                    'supplier_id' => $supplierId,
+                    'supplier_name' => (string) $purchase->supplier_name,
+                    'supplier_phone' => (string) ($purchase->supplier_phone ?: '-'),
+                    'opening_balance' => $hasOpeningBalance ? round(max(0, (float) ($purchase->supplier_opening_balance ?? 0)), 2) : 0.0,
+                    'branch_list' => [],
+                    'branches' => '-',
+                    'due_today_amount' => 0.0,
+                    'due_today_count' => 0,
+                    'due_in_range_amount' => 0.0,
+                    'due_in_range_count' => 0,
+                    'overdue_amount' => 0.0,
+                    'overdue_count' => 0,
+                    'max_days_overdue' => 0,
+                    'payable_now_amount' => 0.0,
+                    'payable_now_count' => 0,
+                    'upcoming_7d_amount' => 0.0,
+                    'upcoming_7d_count' => 0,
+                    'total_outstanding' => 0.0,
+                    'open_invoices_count' => 0,
+                    'earliest_due_date' => $dueDate->toDateString(),
+                    'invoices' => [],
+                ];
+            }
+
+            $branchName = (string) ($purchase->warehouse_name ?: '-');
+            if ($branchName !== '-' && ! in_array($branchName, $grouped[$supplierId]['branch_list'], true)) {
+                $grouped[$supplierId]['branch_list'][] = $branchName;
+            }
+
+            if ($dueDate->toDateString() < $grouped[$supplierId]['earliest_due_date']) {
+                $grouped[$supplierId]['earliest_due_date'] = $dueDate->toDateString();
+            }
+
+            $grouped[$supplierId]['total_outstanding'] = round($grouped[$supplierId]['total_outstanding'] + $outstanding, 2);
+            $grouped[$supplierId]['open_invoices_count']++;
+
+            if ($isDueToday) {
+                $grouped[$supplierId]['due_today_amount'] = round($grouped[$supplierId]['due_today_amount'] + $outstanding, 2);
+                $grouped[$supplierId]['due_today_count']++;
+            }
+            if ($isDueInRange) {
+                $grouped[$supplierId]['due_in_range_amount'] = round($grouped[$supplierId]['due_in_range_amount'] + $outstanding, 2);
+                $grouped[$supplierId]['due_in_range_count']++;
+            }
+            if ($isOverdue) {
+                $grouped[$supplierId]['overdue_amount'] = round($grouped[$supplierId]['overdue_amount'] + $outstanding, 2);
+                $grouped[$supplierId]['overdue_count']++;
+                if ($daysOverdue > $grouped[$supplierId]['max_days_overdue']) {
+                    $grouped[$supplierId]['max_days_overdue'] = $daysOverdue;
+                }
+            }
+            if ($isDueToday || $isOverdue) {
+                $grouped[$supplierId]['payable_now_amount'] = round($grouped[$supplierId]['payable_now_amount'] + $outstanding, 2);
+                $grouped[$supplierId]['payable_now_count']++;
+            }
+            if ($isUpcoming7d) {
+                $grouped[$supplierId]['upcoming_7d_amount'] = round($grouped[$supplierId]['upcoming_7d_amount'] + $outstanding, 2);
+                $grouped[$supplierId]['upcoming_7d_count']++;
+            }
+
+            $grouped[$supplierId]['invoices'][] = [
+                'purchase_id' => (int) $purchase->id,
+                'reference' => (string) $purchase->Ref,
+                'invoice_no' => $hasTaxInvNo ? (string) ($purchase->sales_tax_invoice_no ?? '') : '',
+                'warehouse_name' => $branchName,
+                'purchase_date' => $purchaseDate->toDateString(),
+                'due_date' => $dueDate->toDateString(),
+                'payment_terms_days' => $termsDays,
+                'invoice_age_days' => $invoiceAgeDays,
+                'days_overdue' => $daysOverdue,
+                'days_until_due' => $daysUntilDue,
+                'grand_total' => $grandTotal,
+                'paid_amount' => $paid,
+                'outstanding' => $outstanding,
+                'bucket' => $bucket,
+                'status_label' => $statusLabel,
+                'is_due_today' => $isDueToday,
+                'is_due_in_range' => $isDueInRange,
+                'is_overdue' => $isOverdue,
+                'is_upcoming_7d' => $isUpcoming7d,
+            ];
+        }
+
+        $bucketPriority = ['due_today' => 0, 'overdue' => 1, 'upcoming' => 2];
+
+        $suppliers = collect($grouped)
+            ->map(function (array $row) use ($bucketPriority) {
+                $row['branches'] = empty($row['branch_list']) ? '-' : implode(', ', $row['branch_list']);
+                $row['status_bucket'] = $row['due_today_count'] > 0
+                    ? 'due_today'
+                    : ($row['overdue_count'] > 0 ? 'overdue' : 'upcoming');
+
+                usort($row['invoices'], function (array $a, array $b) use ($bucketPriority) {
+                    $pa = $bucketPriority[$a['bucket']] ?? 9;
+                    $pb = $bucketPriority[$b['bucket']] ?? 9;
+                    if ($pa !== $pb) {
+                        return $pa <=> $pb;
+                    }
+                    if ($a['due_date'] !== $b['due_date']) {
+                        return strcmp($a['due_date'], $b['due_date']);
+                    }
+
+                    return $b['outstanding'] <=> $a['outstanding'];
+                });
+
+                return $row;
+            })
+            ->sort(function (array $a, array $b) {
+                $aHasToday = $a['due_today_amount'] > 0 ? 0 : 1;
+                $bHasToday = $b['due_today_amount'] > 0 ? 0 : 1;
+                if ($aHasToday !== $bHasToday) {
+                    return $aHasToday <=> $bHasToday;
+                }
+                if ($a['due_today_amount'] !== $b['due_today_amount']) {
+                    return $b['due_today_amount'] <=> $a['due_today_amount'];
+                }
+                if ($a['overdue_amount'] !== $b['overdue_amount']) {
+                    return $b['overdue_amount'] <=> $a['overdue_amount'];
+                }
+
+                return $b['total_outstanding'] <=> $a['total_outstanding'];
+            })
+            ->values();
+
+        $summary = [
+            'due_today_amount' => round((float) $suppliers->sum('due_today_amount'), 2),
+            'due_today_invoices' => (int) $suppliers->sum('due_today_count'),
+            'due_today_suppliers' => (int) $suppliers->filter(fn ($s) => $s['due_today_count'] > 0)->count(),
+            'due_in_range_amount' => round((float) $suppliers->sum('due_in_range_amount'), 2),
+            'due_in_range_invoices' => (int) $suppliers->sum('due_in_range_count'),
+            'overdue_amount' => round((float) $suppliers->sum('overdue_amount'), 2),
+            'overdue_invoices' => (int) $suppliers->sum('overdue_count'),
+            'overdue_suppliers' => (int) $suppliers->filter(fn ($s) => $s['overdue_count'] > 0)->count(),
+            'payable_now_amount' => round((float) $suppliers->sum('payable_now_amount'), 2),
+            'payable_now_invoices' => (int) $suppliers->sum('payable_now_count'),
+            'payable_now_suppliers' => (int) $suppliers->filter(fn ($s) => $s['payable_now_count'] > 0)->count(),
+            'upcoming_7d_amount' => round((float) $suppliers->sum('upcoming_7d_amount'), 2),
+            'upcoming_7d_invoices' => (int) $suppliers->sum('upcoming_7d_count'),
+            'total_outstanding' => round((float) $suppliers->sum('total_outstanding'), 2),
+            'total_invoices' => (int) $suppliers->sum('open_invoices_count'),
+            'total_suppliers' => $suppliers->count(),
+        ];
+
+        return [
+            'as_of' => $today->toDateString(),
+            'range_label' => $empty['range_label'],
+            'summary' => $summary,
+            'suppliers' => $suppliers->all(),
+        ];
     }
 
     public function TodaysDueCustomers($warehouse_id, array $array_warehouses_id, $from = null, $to = null): array

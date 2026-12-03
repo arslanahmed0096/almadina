@@ -174,6 +174,276 @@
           </b-col>
         </b-row>
 
+        <!-- Table: Detailed Supplier Aging & Morning Payment Plan -->
+        <b-row v-else-if="sectionId === 'table_supplier_aging'" :key="sectionId" class="mb-3">
+          <b-col cols="12">
+            <div class="table-card supplier-aging-dashboard-card">
+              <div class="table-card-header flex-wrap" style="gap: 0.75rem;">
+                <div>
+                  <h4 class="table-card-title">Supplier Aging &amp; Payment Plan</h4>
+                  <small class="text-muted">
+                    As of {{ supplierAging.as_of }} · Companies payable today &amp; overdue invoice details
+                  </small>
+                </div>
+                <div class="d-flex align-items-center flex-wrap" style="gap: 0.65rem;">
+                  <div class="dashboard-due-search-wrap">
+                    <lucide-icon name="search" class="dashboard-due-search-icon" />
+                    <input
+                      v-model.trim="supplierAgingSearch"
+                      type="text"
+                      class="form-control form-control-sm dashboard-due-search-input"
+                      placeholder="Search company, phone, invoice, branch..."
+                      aria-label="Search supplier aging"
+                    />
+                    <button
+                      v-if="supplierAgingSearch"
+                      type="button"
+                      class="dashboard-due-search-clear"
+                      title="Clear search"
+                      aria-label="Clear search"
+                      @click="supplierAgingSearch = ''"
+                    >&times;</button>
+                  </div>
+                  <button
+                    v-if="filteredSupplierAgingRows.length"
+                    type="button"
+                    class="btn btn-sm btn-outline-secondary"
+                    @click="toggleExpandAllSuppliers"
+                  >
+                    {{ allSuppliersExpanded ? 'Collapse All' : 'Expand All Details' }}
+                  </button>
+                  <router-link to="/app/reports/supplier_aging" class="table-card-link">
+                    Full Aging Report <lucide-icon name="arrow-right" />
+                  </router-link>
+                </div>
+              </div>
+
+              <!-- Interactive Summary / Filter Strip -->
+              <div class="supplier-aging-kpi-strip">
+                <button
+                  type="button"
+                  class="sa-kpi-pill sa-kpi-pill--today"
+                  :class="{ active: supplierAgingFilter === 'due_today' }"
+                  @click="supplierAgingFilter = 'due_today'"
+                >
+                  <span class="sa-kpi-label">Due Today ({{ supplierAging.summary.due_today_suppliers }} Co.)</span>
+                  <span class="sa-kpi-amount">{{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAging.summary.due_today_amount || 0, 2) }}</span>
+                  <span class="sa-kpi-meta">{{ supplierAging.summary.due_today_invoices }} invoice(s)</span>
+                </button>
+                <button
+                  type="button"
+                  class="sa-kpi-pill sa-kpi-pill--urgent"
+                  :class="{ active: supplierAgingFilter === 'payable_now' }"
+                  @click="supplierAgingFilter = 'payable_now'"
+                >
+                  <span class="sa-kpi-label">Payable Now · Today + Overdue ({{ supplierAging.summary.payable_now_suppliers }} Co.)</span>
+                  <span class="sa-kpi-amount">{{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAging.summary.payable_now_amount || 0, 2) }}</span>
+                  <span class="sa-kpi-meta">{{ supplierAging.summary.payable_now_invoices }} invoice(s)</span>
+                </button>
+                <button
+                  type="button"
+                  class="sa-kpi-pill sa-kpi-pill--overdue"
+                  :class="{ active: supplierAgingFilter === 'overdue' }"
+                  @click="supplierAgingFilter = 'overdue'"
+                >
+                  <span class="sa-kpi-label">Overdue Only ({{ supplierAging.summary.overdue_suppliers }} Co.)</span>
+                  <span class="sa-kpi-amount">{{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAging.summary.overdue_amount || 0, 2) }}</span>
+                  <span class="sa-kpi-meta">{{ supplierAging.summary.overdue_invoices }} invoice(s)</span>
+                </button>
+                <button
+                  type="button"
+                  class="sa-kpi-pill sa-kpi-pill--upcoming"
+                  :class="{ active: supplierAgingFilter === 'upcoming_7d' }"
+                  @click="supplierAgingFilter = 'upcoming_7d'"
+                >
+                  <span class="sa-kpi-label">Next 7 Days</span>
+                  <span class="sa-kpi-amount">{{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAging.summary.upcoming_7d_amount || 0, 2) }}</span>
+                  <span class="sa-kpi-meta">{{ supplierAging.summary.upcoming_7d_invoices }} invoice(s)</span>
+                </button>
+                <button
+                  type="button"
+                  class="sa-kpi-pill sa-kpi-pill--all"
+                  :class="{ active: supplierAgingFilter === 'all' }"
+                  @click="supplierAgingFilter = 'all'"
+                >
+                  <span class="sa-kpi-label">All Outstanding ({{ supplierAging.summary.total_suppliers }} Co.)</span>
+                  <span class="sa-kpi-amount">{{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAging.summary.total_outstanding || 0, 2) }}</span>
+                  <span class="sa-kpi-meta">{{ supplierAging.summary.total_invoices }} invoice(s)</span>
+                </button>
+              </div>
+
+              <!-- Company & Expandable Invoice Detail Table -->
+              <div class="dashboard-transaction-table-wrap supplier-aging-table-wrap">
+                <table class="table table-hover dashboard-transaction-table mb-0">
+                  <thead>
+                    <tr>
+                      <th style="width: 36px;"></th>
+                      <th>Company (Supplier)</th>
+                      <th>Branch(es)</th>
+                      <th class="text-right">Due Today</th>
+                      <th class="text-right">Overdue</th>
+                      <th class="text-right">Total Payable</th>
+                      <th>Earliest Due / Status</th>
+                      <th class="text-center">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody v-for="supplier in filteredSupplierAgingRows" :key="'sa-' + supplier.supplier_id">
+                    <tr
+                      class="sa-company-row"
+                      :class="{
+                        'sa-company-row--today': supplier.due_today_count > 0,
+                        'sa-company-row--expanded': isSupplierExpanded(supplier.supplier_id)
+                      }"
+                      @click="toggleSupplierExpanded(supplier.supplier_id)"
+                    >
+                      <td class="text-center">
+                        <lucide-icon :name="isSupplierExpanded(supplier.supplier_id) ? 'chevron-down' : 'chevron-right'" />
+                      </td>
+                      <td>
+                        <div class="font-weight-semibold text-dark">{{ supplier.supplier_name }}</div>
+                        <small class="text-muted">
+                          {{ supplier.supplier_phone }} · {{ supplier.visible_invoices.length }} invoice{{ supplier.visible_invoices.length === 1 ? '' : 's' }}
+                          <span v-if="supplier.opening_balance > 0">
+                            · Opening Bal: {{ formatPriceWithSymbol(currentUser && currentUser.currency, supplier.opening_balance, 2) }}
+                          </span>
+                        </small>
+                      </td>
+                      <td>
+                        <div v-if="supplier.branch_list && supplier.branch_list.length" class="d-flex flex-wrap" style="gap: 0.25rem;">
+                          <span
+                            v-for="b in supplier.branch_list"
+                            :key="supplier.supplier_id + '-' + b"
+                            class="badge badge-outline-secondary"
+                          >{{ b }}</span>
+                        </div>
+                        <span v-else class="text-muted">-</span>
+                      </td>
+                      <td class="text-right text-nowrap font-weight-bold" :class="supplier.due_today_amount > 0 ? 'text-warning' : 'text-muted'">
+                        {{ formatPriceWithSymbol(currentUser && currentUser.currency, supplier.due_today_amount, 2) }}
+                      </td>
+                      <td class="text-right text-nowrap font-weight-bold" :class="supplier.overdue_amount > 0 ? 'text-danger' : 'text-muted'">
+                        <div>{{ formatPriceWithSymbol(currentUser && currentUser.currency, supplier.overdue_amount, 2) }}</div>
+                        <small v-if="supplier.max_days_overdue > 0" class="text-danger font-weight-normal">
+                          up to {{ supplier.max_days_overdue }}d overdue
+                        </small>
+                      </td>
+                      <td class="text-right text-nowrap font-weight-bold text-dark">
+                        {{ formatPriceWithSymbol(currentUser && currentUser.currency, supplier.visible_total, 2) }}
+                      </td>
+                      <td class="text-nowrap">
+                        <span v-if="supplier.due_today_count > 0" class="badge badge-warning mr-1">Due Today</span>
+                        <span v-if="supplier.overdue_count > 0" class="badge badge-danger mr-1">{{ supplier.overdue_count }} Overdue</span>
+                        <span v-if="!supplier.due_today_count && !supplier.overdue_count" class="badge badge-info mr-1">Upcoming</span>
+                        <div class="small text-muted mt-1">{{ supplier.earliest_due_date }}</div>
+                      </td>
+                      <td class="text-center text-nowrap" @click.stop>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-outline-primary mr-1"
+                          @click="toggleSupplierExpanded(supplier.supplier_id)"
+                        >
+                          {{ isSupplierExpanded(supplier.supplier_id) ? 'Hide' : 'Details' }}
+                        </button>
+                      </td>
+                    </tr>
+
+                    <!-- Expanded Invoice Breakdown Sub-Table -->
+                    <tr v-if="isSupplierExpanded(supplier.supplier_id)" class="sa-detail-row">
+                      <td colspan="8" class="p-0">
+                        <div class="sa-detail-box">
+                          <table class="table table-sm table-bordered mb-0 sa-subtable">
+                            <thead>
+                              <tr>
+                                <th>Purchase Ref</th>
+                                <th>Branch</th>
+                                <th>Purchase Date</th>
+                                <th>Due Date</th>
+                                <th>Age / Status</th>
+                                <th class="text-right">Invoice Total</th>
+                                <th class="text-right">Paid</th>
+                                <th class="text-right">Payable Due</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr
+                                v-for="inv in supplier.visible_invoices"
+                                :key="inv.purchase_id"
+                                :class="{
+                                  'sa-inv-today': inv.is_due_today,
+                                  'sa-inv-overdue': inv.is_overdue
+                                }"
+                              >
+                                <td class="text-nowrap">
+                                  <a
+                                    :href="'/app/purchases/detail/' + inv.purchase_id"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="font-weight-semibold text-primary"
+                                  >{{ inv.reference }}</a>
+                                  <small v-if="inv.invoice_no" class="d-block text-muted">Inv#: {{ inv.invoice_no }}</small>
+                                </td>
+                                <td>{{ inv.warehouse_name }}</td>
+                                <td class="text-nowrap">{{ inv.purchase_date }}</td>
+                                <td class="text-nowrap">
+                                  <strong>{{ inv.due_date }}</strong>
+                                  <small class="d-block text-muted">{{ inv.payment_terms_days }}d terms</small>
+                                </td>
+                                <td class="text-nowrap">
+                                  <span
+                                    class="badge"
+                                    :class="inv.is_due_today ? 'badge-warning' : (inv.is_overdue ? 'badge-danger' : 'badge-info')"
+                                  >{{ inv.status_label }}</span>
+                                  <small class="d-block text-muted">Age: {{ inv.invoice_age_days }} days</small>
+                                </td>
+                                <td class="text-right text-nowrap">{{ formatPriceWithSymbol(currentUser && currentUser.currency, inv.grand_total, 2) }}</td>
+                                <td class="text-right text-nowrap text-success">{{ formatPriceWithSymbol(currentUser && currentUser.currency, inv.paid_amount, 2) }}</td>
+                                <td class="text-right text-nowrap font-weight-bold text-danger">
+                                  {{ formatPriceWithSymbol(currentUser && currentUser.currency, inv.outstanding, 2) }}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+
+                  <tbody v-if="!filteredSupplierAgingRows.length">
+                    <tr>
+                      <td colspan="8" class="text-center text-muted py-4">
+                        <template v-if="supplierAgingSearch">No matching supplier invoices found for "{{ supplierAgingSearch }}".</template>
+                        <template v-else-if="supplierAgingFilter === 'due_today'">
+                          No supplier invoices are due specifically today ({{ supplierAging.as_of }}).
+                          <a href="#" class="ml-1 font-weight-semibold" @click.prevent="supplierAgingFilter = 'payable_now'">Show overdue &amp; payable now</a>
+                        </template>
+                        <template v-else>No outstanding supplier invoices found for this filter.</template>
+                      </td>
+                    </tr>
+                  </tbody>
+
+                  <tfoot v-if="filteredSupplierAgingRows.length">
+                    <tr class="font-weight-bold sa-footer-row">
+                      <td colspan="3">
+                        Total ({{ filteredSupplierAgingRows.length }} {{ filteredSupplierAgingRows.length === 1 ? 'Company' : 'Companies' }})
+                      </td>
+                      <td class="text-right text-nowrap text-warning">
+                        {{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAgingVisibleTotals.due_today, 2) }}
+                      </td>
+                      <td class="text-right text-nowrap text-danger">
+                        {{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAgingVisibleTotals.overdue, 2) }}
+                      </td>
+                      <td class="text-right text-nowrap">
+                        {{ formatPriceWithSymbol(currentUser && currentUser.currency, supplierAgingVisibleTotals.payable, 2) }}
+                      </td>
+                      <td colspan="2"></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          </b-col>
+        </b-row>
+
         <!-- Daily Sales & Sale Returns (legacy id preserves saved widget ordering) -->
         <b-row v-else-if="sectionId === 'chart_sales_purchases'" :key="sectionId" class="mb-3 align-items-stretch">
           <b-col lg="6" cols="12" class="mb-3 mb-lg-0">
@@ -745,6 +1015,32 @@ export default {
       todayDueDate: moment().format("YYYY-MM-DD"),
       todayDueCustomers: [],
       todayDueSearch: "",
+      supplierAging: {
+        as_of: moment().format("YYYY-MM-DD"),
+        range_label: moment().format("YYYY-MM-DD"),
+        summary: {
+          due_today_amount: 0,
+          due_today_invoices: 0,
+          due_today_suppliers: 0,
+          due_in_range_amount: 0,
+          due_in_range_invoices: 0,
+          overdue_amount: 0,
+          overdue_invoices: 0,
+          overdue_suppliers: 0,
+          payable_now_amount: 0,
+          payable_now_invoices: 0,
+          payable_now_suppliers: 0,
+          upcoming_7d_amount: 0,
+          upcoming_7d_invoices: 0,
+          total_outstanding: 0,
+          total_invoices: 0,
+          total_suppliers: 0
+        },
+        suppliers: []
+      },
+      supplierAgingFilter: "payable_now",
+      supplierAgingSearch: "",
+      expandedSupplierIds: [],
       warehouses: [],
       warehouse_id: null,
       stock_alerts: [],
@@ -846,6 +1142,7 @@ export default {
         "header",
         "stat_cards_1",
         "stat_cards_2",
+        "table_supplier_aging",
         "chart_sales_purchases",
         "daily_purchases_returns",
         "chart_top_selling",
@@ -857,6 +1154,77 @@ export default {
         "table_recent_sales",
         "table_today_due_customers"
       ];
+    },
+
+    filteredSupplierAgingRows() {
+      const list = Array.isArray(this.supplierAging && this.supplierAging.suppliers)
+        ? this.supplierAging.suppliers
+        : [];
+      const mode = this.supplierAgingFilter || "payable_now";
+      const q = (this.supplierAgingSearch || "").trim().toLowerCase();
+
+      return list
+        .map(supplier => {
+          const allInvoices = Array.isArray(supplier.invoices) ? supplier.invoices : [];
+          let visibleInvoices = allInvoices;
+          if (mode === "due_today") {
+            visibleInvoices = allInvoices.filter(inv => inv.is_due_today);
+          } else if (mode === "overdue") {
+            visibleInvoices = allInvoices.filter(inv => inv.is_overdue);
+          } else if (mode === "payable_now") {
+            visibleInvoices = allInvoices.filter(inv => inv.is_due_today || inv.is_overdue);
+          } else if (mode === "upcoming_7d") {
+            visibleInvoices = allInvoices.filter(inv => inv.is_upcoming_7d);
+          }
+
+          if (!visibleInvoices.length) {
+            return null;
+          }
+
+          if (q) {
+            const nameMatch = String(supplier.supplier_name || "").toLowerCase().includes(q);
+            const phoneMatch = String(supplier.supplier_phone || "").toLowerCase().includes(q);
+            const branchMatch = String(supplier.branches || "").toLowerCase().includes(q);
+            const matchingInvoices = visibleInvoices.filter(inv =>
+              String(inv.reference || "").toLowerCase().includes(q) ||
+              String(inv.invoice_no || "").toLowerCase().includes(q) ||
+              String(inv.warehouse_name || "").toLowerCase().includes(q) ||
+              String(inv.due_date || "").toLowerCase().includes(q) ||
+              String(inv.status_label || "").toLowerCase().includes(q)
+            );
+            if (!nameMatch && !phoneMatch && !branchMatch && !matchingInvoices.length) {
+              return null;
+            }
+            if (!nameMatch && !phoneMatch && matchingInvoices.length) {
+              visibleInvoices = matchingInvoices;
+            }
+          }
+
+          const visibleTotal = visibleInvoices.reduce((sum, inv) => sum + (Number(inv.outstanding) || 0), 0);
+          return {
+            ...supplier,
+            visible_invoices: visibleInvoices,
+            visible_total: visibleTotal
+          };
+        })
+        .filter(Boolean);
+    },
+
+    supplierAgingVisibleTotals() {
+      return this.filteredSupplierAgingRows.reduce(
+        (acc, row) => {
+          acc.due_today += Number(row.due_today_amount) || 0;
+          acc.overdue += Number(row.overdue_amount) || 0;
+          acc.payable += Number(row.visible_total) || 0;
+          return acc;
+        },
+        { due_today: 0, overdue: 0, payable: 0 }
+      );
+    },
+
+    allSuppliersExpanded() {
+      if (!this.filteredSupplierAgingRows.length) return false;
+      return this.filteredSupplierAgingRows.every(s => this.expandedSupplierIds.includes(s.supplier_id));
     },
 
     filteredDailySales() {
@@ -934,6 +1302,13 @@ export default {
         if (currentIndex !== -1) ordered.splice(currentIndex, 1);
         const salesIndex = ordered.indexOf("chart_sales_purchases");
         ordered.splice(salesIndex === -1 ? ordered.length : salesIndex + 1, 0, purchaseSectionId);
+      }
+      const supplierAgingSectionId = "table_supplier_aging";
+      if (!saved.includes(supplierAgingSectionId)) {
+        const currentIndex = ordered.indexOf(supplierAgingSectionId);
+        if (currentIndex !== -1) ordered.splice(currentIndex, 1);
+        const stats2Index = ordered.indexOf("stat_cards_2");
+        ordered.splice(stats2Index === -1 ? 0 : stats2Index + 1, 0, supplierAgingSectionId);
       }
       return ordered.length ? ordered : defaultIds;
     },
@@ -1043,6 +1418,27 @@ export default {
       this.all_dashboard_data();
     },
 
+    isSupplierExpanded(supplierId) {
+      return this.expandedSupplierIds.includes(supplierId);
+    },
+
+    toggleSupplierExpanded(supplierId) {
+      const idx = this.expandedSupplierIds.indexOf(supplierId);
+      if (idx === -1) {
+        this.expandedSupplierIds.push(supplierId);
+      } else {
+        this.expandedSupplierIds.splice(idx, 1);
+      }
+    },
+
+    toggleExpandAllSuppliers() {
+      if (this.allSuppliersExpanded) {
+        this.expandedSupplierIds = [];
+      } else {
+        this.expandedSupplierIds = this.filteredSupplierAgingRows.map(s => s.supplier_id);
+      }
+    },
+
     all_dashboard_data() {
       // Show full-page loading spinner while fetching dashboard data
       this.loading = true;
@@ -1092,6 +1488,13 @@ export default {
           this.dailyPurchaseReturns = Array.isArray(response.data.daily_purchase_returns) ? response.data.daily_purchase_returns : [];
           this.todayDueDate = response.data.today_due_date || (this.startDate === this.endDate ? this.startDate : `${this.startDate} to ${this.endDate}`);
           this.todayDueCustomers = Array.isArray(response.data.today_due_customers) ? response.data.today_due_customers : [];
+          if (response.data.supplier_aging) {
+            this.supplierAging = response.data.supplier_aging;
+            const dueTodayIds = (response.data.supplier_aging.suppliers || [])
+              .filter(s => s.due_today_count > 0)
+              .map(s => s.supplier_id);
+            this.expandedSupplierIds = dueTodayIds;
+          }
 
           // Process Sales by Payment data (filtered by date and warehouse)
           if (response.data.sales_by_payment && Array.isArray(response.data.sales_by_payment)) {
@@ -2491,6 +2894,144 @@ onBeforeUnmount(() => {
 
 .dashboard-due-search-clear:hover {
   color: #475569;
+}
+
+.supplier-aging-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.65rem;
+  padding: 0.9rem 1.25rem;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+@media (max-width: 1199px) {
+  .supplier-aging-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 575px) {
+  .supplier-aging-kpi-strip {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sa-kpi-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 0.7rem 0.9rem;
+  border-radius: 10px;
+  border: 1.5px solid #e2e8f0;
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sa-kpi-pill:hover {
+  border-color: #94a3b8;
+  transform: translateY(-1px);
+}
+
+.sa-kpi-pill .sa-kpi-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.sa-kpi-pill .sa-kpi-amount {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 0.15rem;
+}
+
+.sa-kpi-pill .sa-kpi-meta {
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+
+.sa-kpi-pill--today.active {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+.sa-kpi-pill--today .sa-kpi-amount { color: #b45309; }
+
+.sa-kpi-pill--urgent.active {
+  border-color: #7c3aed;
+  background: #f5f3ff;
+}
+.sa-kpi-pill--urgent .sa-kpi-amount { color: #6d28d9; }
+
+.sa-kpi-pill--overdue.active {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.sa-kpi-pill--overdue .sa-kpi-amount { color: #b91c1c; }
+
+.sa-kpi-pill--upcoming.active {
+  border-color: #0284c7;
+  background: #f0f9ff;
+}
+.sa-kpi-pill--upcoming .sa-kpi-amount { color: #0369a1; }
+
+.sa-kpi-pill--all.active {
+  border-color: #475569;
+  background: #f1f5f9;
+}
+
+.supplier-aging-table-wrap {
+  max-height: 540px;
+}
+
+.sa-company-row {
+  cursor: pointer;
+}
+
+.sa-company-row--today td {
+  background: #fffbeb !important;
+}
+
+.sa-company-row--expanded td {
+  border-bottom-color: transparent;
+}
+
+.sa-detail-row td {
+  background: #f8fafc !important;
+}
+
+.sa-detail-box {
+  padding: 0.75rem 1.25rem 1rem 2.75rem;
+  background: #f8fafc;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.sa-subtable {
+  background: #ffffff;
+  font-size: 0.8rem;
+}
+
+.sa-subtable thead th {
+  background: #eef2f7 !important;
+  color: #334155 !important;
+  font-size: 0.73rem;
+  position: static !important;
+}
+
+.sa-inv-today td {
+  background: #fffdf2;
+}
+
+.sa-inv-overdue td {
+  background: #fff7f7;
+}
+
+.sa-footer-row td {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+  border-top: 2px solid #cbd5e1;
 }
 
 .chart-card-legend {

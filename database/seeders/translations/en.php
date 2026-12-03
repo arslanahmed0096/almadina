@@ -2187,6 +2187,7 @@ return [
 'Dashboard_Chart_Payment_Sent_Received' => 'Payment Sent/Received chart',
 'Dashboard_Chart_Top_Customers' => 'Top Customers chart',
 'Dashboard_Today_Due_Customers' => "Today's Due Customers",
+'Dashboard_Supplier_Aging' => 'Supplier Aging & Payment Plan',
 'Edit_Layout' => 'Edit Layout',
 'Save_Layout' => 'Save Layout',
 'Reset_Layout' => 'Reset Layout',
