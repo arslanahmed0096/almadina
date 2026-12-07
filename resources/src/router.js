@@ -248,6 +248,30 @@ const baseRoutes = [
                             )
                     },
                     {
+                        path: "fix-price",
+                        name: "pricing_levels_fix_price",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "pricing_levels_fix_price_index" */ "./views/app/pages/pricing_levels/index_fix_price_levels"
+                            )
+                    },
+                    {
+                        path: "fix-price/create",
+                        name: "pricing_levels_fix_price_create",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "pricing_levels_fix_price" */ "./views/app/pages/pricing_levels/fix_price_level"
+                            )
+                    },
+                    {
+                        path: "fix-price/edit/:id",
+                        name: "pricing_levels_fix_price_edit",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "pricing_levels_fix_price" */ "./views/app/pages/pricing_levels/fix_price_level"
+                            )
+                    },
+                    {
                         path: "edit/:id",
                         name: "pricing_levels_edit",
                         component: () =>

@@ -59,6 +59,17 @@
               >
               <lucide-icon name="file-spreadsheet" /> EXCEL
           </vue-excel-xlsx>
+          <b-button
+            class="m-1"
+            @click="exportAllCustomers"
+            :disabled="isExportingAll"
+            size="sm"
+            variant="outline-danger"
+          >
+            <b-spinner v-if="isExportingAll" small class="mr-1"></b-spinner>
+            <lucide-icon v-else name="download" />
+            {{ isExportingAll ? ($t('Exporting') || 'Exporting...') : ($t('Export_All') || 'Export All') }}
+          </b-button>
          <router-link
             v-if="currentUserPermissions && currentUserPermissions.includes('customers_import')"
             :to="{ name: 'Import_Customers' }"
@@ -196,33 +207,33 @@
           <!-- Code Customer   -->
           <b-col md="12">
             <b-form-group :label="$t('CustomerCode')">
-              <b-form-input label="Code" :placeholder="$t('SearchByCode')" v-model="Filter_Code"></b-form-input>
+              <b-form-input label="Code" :placeholder="$t('SearchByCode')" v-model="Filter_Code" @keyup.enter="applyFilters"></b-form-input>
             </b-form-group>
           </b-col>
 
           <!-- Name Customer   -->
           <b-col md="12">
             <b-form-group :label="$t('CustomerName')">
-              <b-form-input label="Name" :placeholder="$t('SearchByName')" v-model="Filter_Name"></b-form-input>
+              <b-form-input label="Name" :placeholder="$t('SearchByName')" v-model="Filter_Name" @keyup.enter="applyFilters"></b-form-input>
             </b-form-group>
           </b-col>
 
           <!-- Phone Customer   -->
           <b-col md="12">
             <b-form-group :label="$t('Phone')">
-              <b-form-input label="Phone" :placeholder="$t('SearchByPhone')" v-model="Filter_Phone"></b-form-input>
+              <b-form-input label="Phone" :placeholder="$t('SearchByPhone')" v-model="Filter_Phone" @keyup.enter="applyFilters"></b-form-input>
             </b-form-group>
           </b-col>
 
           <!-- Email Customer   -->
           <b-col md="12">
             <b-form-group :label="$t('Email')">
-              <b-form-input label="Email" :placeholder="$t('SearchByEmail')" v-model="Filter_Email"></b-form-input>
+              <b-form-input label="Email" :placeholder="$t('SearchByEmail')" v-model="Filter_Email" @keyup.enter="applyFilters"></b-form-input>
             </b-form-group>
           </b-col>
 
           <b-col md="6" sm="12">
-            <b-button @click="Get_Clients(serverParams.page)" variant="primary m-1" size="sm" block>
+            <b-button @click="applyFilters()" variant="primary m-1" size="sm" block>
               <lucide-icon name="filter" />
               {{ $t("Filter") }}
             </b-button>
@@ -1034,6 +1045,7 @@ import { mapActions, mapGetters } from "vuex";
 import NProgress from "nprogress";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import * as XLSX from "xlsx";
 import {
   formatPriceDisplay as formatPriceDisplayHelper,
   getPriceFormatSetting
@@ -1050,6 +1062,11 @@ export default {
       module_name:'',
       
       isLoading: true,
+      isExportingAll: false,
+      clientsMetaLoaded: false,
+      clientsRequestSeq: 0,
+      clientsAbortController: null,
+      customerSearchTimer: null,
       SubmitProcessing:false,
       ImportProcessing:false,
       paymentProcessing:false,
@@ -1602,8 +1619,26 @@ export default {
 
     //------ Event Search
     onSearch(value) {
-      this.search = value.searchTerm;
-      this.Get_Clients(this.serverParams.page);
+      this.search = value && value.searchTerm !== undefined ? String(value.searchTerm).trim() : "";
+      if (this.customerSearchTimer) {
+        clearTimeout(this.customerSearchTimer);
+        this.customerSearchTimer = null;
+      }
+      if (this.search === "") {
+        this.updateParams({ page: 1 });
+        this.Get_Clients(1);
+        return;
+      }
+      this.customerSearchTimer = setTimeout(() => {
+        this.customerSearchTimer = null;
+        this.updateParams({ page: 1 });
+        this.Get_Clients(1);
+      }, 250);
+    },
+
+    applyFilters() {
+      this.updateParams({ page: 1 });
+      this.Get_Clients(1);
     },
 
     //------ Event Validation State
@@ -1618,7 +1653,8 @@ export default {
       this.Filter_Code = "";
       this.Filter_Phone = "";
       this.Filter_Email = "";
-      this.Get_Clients(this.serverParams.page);
+      this.updateParams({ page: 1 });
+      this.Get_Clients(1);
     },
 
     //------ Toast
@@ -1713,51 +1749,135 @@ export default {
       pdf.save("Customer_List.pdf");
     },
 
-
-    //--------------------------------------- Get All Clients -------------------------------\\
-    Get_Clients(page) {
-      // Start the progress bar.
+    //----------------------------------- Export All Customers Excel -------------------------------\\
+    async exportAllCustomers() {
+      if (this.isExportingAll) return;
+      this.isExportingAll = true;
       NProgress.start();
       NProgress.set(0.1);
+
+      try {
+        const response = await axios.get("clients/export-all", {
+          params: {
+            name: this.Filter_Name || "",
+            code: this.Filter_Code || "",
+            phone: this.Filter_Phone || "",
+            email: this.Filter_Email || "",
+            search: this.search || "",
+            SortField: (this.serverParams && this.serverParams.sort && this.serverParams.sort.field) || "id",
+            SortType: (this.serverParams && this.serverParams.sort && this.serverParams.sort.type) || "desc"
+          }
+        });
+
+        const payload = (response && response.data) ? response.data : {};
+        const headings = Array.isArray(payload.headings) ? payload.headings : [];
+        const rows = Array.isArray(payload.rows) ? payload.rows : [];
+
+        if (!rows.length) {
+          this.makeToast(
+            "warning",
+            this.$t("NoDataToExport") || "No customers to export",
+            this.$t("Warning") || "Warning"
+          );
+          return;
+        }
+
+        const worksheet = XLSX.utils.aoa_to_sheet([headings, ...rows]);
+        const sampleLimit = Math.min(rows.length, 200);
+        worksheet["!cols"] = headings.map((heading, colIdx) => {
+          let maxLen = String(heading || "").length;
+          for (let i = 0; i < sampleLimit; i++) {
+            const cellVal = rows[i] && rows[i][colIdx] !== undefined && rows[i][colIdx] !== null
+              ? String(rows[i][colIdx])
+              : "";
+            if (cellVal.length > maxLen) {
+              maxLen = cellVal.length;
+            }
+          }
+          return { wch: Math.min(Math.max(maxLen + 3, 14), 36) };
+        });
+
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, "All Customers");
+
+        const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+        XLSX.writeFile(workbook, `customers_all_details_${timestamp}.xlsx`);
+
+        this.makeToast(
+          "success",
+          `Exported ${rows.length.toLocaleString()} customers to Excel`,
+          this.$t("Success") || "Success"
+        );
+      } catch (error) {
+        const errData = (error && error.response && error.response.data) ? error.response.data : error;
+        const errMsg = (errData && errData.message) || this.$t("Export_Failed") || "Export failed. Please try again.";
+        this.makeToast("danger", errMsg, this.$t("Failed") || "Failed");
+      } finally {
+        this.isExportingAll = false;
+        NProgress.done();
+      }
+    },
+
+
+    //--------------------------------------- Get All Clients -------------------------------\\
+    Get_Clients(page, forceMeta = false) {
+      if (this.clientsAbortController) {
+        try {
+          this.clientsAbortController.abort();
+        } catch (e) {}
+        this.clientsAbortController = null;
+      }
+
+      const requestSeq = ++this.clientsRequestSeq;
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      this.clientsAbortController = controller;
+
+      NProgress.start();
+      NProgress.set(0.1);
+
+      const skipMeta = this.clientsMetaLoaded && !forceMeta ? "1" : "";
       axios
-        .get(
-          "clients?page=" +
-            page +
-            "&name=" +
-            this.Filter_Name +
-            "&code=" +
-            this.Filter_Code +
-            "&phone=" +
-            this.Filter_Phone +
-            "&email=" +
-            this.Filter_Email +
-            "&SortField=" +
-            this.serverParams.sort.field +
-            "&SortType=" +
-            this.serverParams.sort.type +
-            "&search=" +
-            this.search +
-            "&limit=" +
-            this.limit
-        )
+        .get("clients", {
+          params: {
+            page: page,
+            name: this.Filter_Name || "",
+            code: this.Filter_Code || "",
+            phone: this.Filter_Phone || "",
+            email: this.Filter_Email || "",
+            SortField: (this.serverParams && this.serverParams.sort && this.serverParams.sort.field) || "id",
+            SortType: (this.serverParams && this.serverParams.sort && this.serverParams.sort.type) || "desc",
+            search: this.search || "",
+            limit: this.limit,
+            ...(skipMeta ? { skip_meta: 1 } : {})
+          },
+          ...(controller ? { signal: controller.signal } : {})
+        })
         .then(response => {
-          this.clients = response.data.clients || [];
-          this.company_info = response.data.company_info;
-          this.totalRows = response.data.totalRows;
-          this.clients_without_ecommerce = response.data.clients_without_ecommerce;
-          this.module_name = response.data.module_name;
-          this.accounts = response.data.accounts;
-          this.payment_methods = response.data.payment_methods;
-          // Complete the animation of theprogress bar.
+          if (requestSeq !== this.clientsRequestSeq) return;
+          this.clientsAbortController = null;
+          const data = (response && response.data) ? response.data : {};
+          this.clients = data.clients || [];
+          this.totalRows = data.totalRows || 0;
+          if (!skipMeta) {
+            this.company_info = data.company_info || this.company_info;
+            this.clients_without_ecommerce = data.clients_without_ecommerce;
+            if (data.module_name !== undefined) {
+              this.module_name = data.module_name;
+            }
+            this.accounts = data.accounts || [];
+            this.payment_methods = data.payment_methods || [];
+            this.clientsMetaLoaded = true;
+          }
           NProgress.done();
           this.isLoading = false;
         })
-        .catch(response => {
-          // Complete the animation of theprogress bar.
+        .catch(err => {
+          if (requestSeq !== this.clientsRequestSeq) return;
+          this.clientsAbortController = null;
           NProgress.done();
           setTimeout(() => {
             this.isLoading = false;
-          }, 500);
+          }, 200);
         });
     },
 
@@ -2389,6 +2509,19 @@ export default {
         this.$bvModal.hide("importClients");
       }, 500);
     });
+  },
+
+  beforeDestroy() {
+    if (this.customerSearchTimer) {
+      clearTimeout(this.customerSearchTimer);
+      this.customerSearchTimer = null;
+    }
+    if (this.clientsAbortController) {
+      try {
+        this.clientsAbortController.abort();
+      } catch (e) {}
+      this.clientsAbortController = null;
+    }
   }
 };
 </script>

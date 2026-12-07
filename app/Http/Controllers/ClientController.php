@@ -21,6 +21,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -34,124 +35,139 @@ class ClientController extends BaseController
     public function index(request $request, CustomerCreditService $creditService)
     {
         $this->authorizeForUser($request->user('api'), 'view', Client::class);
-        // How many items do you want to display.
+
         $perPage = $request->limit;
-        $pageStart = \Request::get('page', 1);
-        // Start displaying items from this number;
-        $order = $request->SortField ?: 'id';
-        $dir = strtolower($request->SortType ?: 'desc');
-        // Validate sort direction
-        if (!in_array($dir, ['asc', 'desc'], true)) {
+        $pageStart = max(1, (int) $request->get('page', 1));
+
+        $allowedSorts = [
+            'id', 'code', 'name', 'firstname', 'lastname', 'username',
+            'company_name', 'phone', 'email', 'country', 'state', 'city',
+            'zip', 'points', 'opening_balance', 'credit_limit', 'created_at',
+        ];
+        $order = in_array($request->SortField, $allowedSorts, true) ? $request->SortField : 'id';
+        $dir = strtolower((string) ($request->SortType ?: 'desc'));
+        if (! in_array($dir, ['asc', 'desc'], true)) {
             $dir = 'desc';
         }
-        $helpers = new helpers;
-        // Filter fields With Params to retrieve
-        $columns = [0 => 'name', 1 => 'code', 2 => 'phone', 3 => 'email'];
-        $param = [0 => 'like', 1 => 'like', 2 => 'like', 3 => 'like'];
-        $data = [];
-        $clients = Client::where('deleted_at', '=', null);
 
-        // Multiple Filter
-        $Filtred = $helpers->filter($clients, $columns, $param, $request)
-        // Search With Multiple Param
-            ->where(function ($query) use ($request) {
-                return $query->when($request->filled('search'), function ($query) use ($request) {
-                    return $query->where('name', 'LIKE', "%{$request->search}%")
-                        ->orWhere('code', 'LIKE', "%{$request->search}%")
-                        ->orWhere('phone', 'LIKE', "%{$request->search}%")
-                        ->orWhere('email', 'LIKE', "%{$request->search}%");
-                });
+        $escapeLike = static function (string $value): string {
+            return addcslashes($value, '%_\\');
+        };
+
+        $filtered = Client::query()->whereNull('deleted_at');
+
+        $hasSearchOrFilter = false;
+        foreach (['name', 'code', 'phone', 'email'] as $col) {
+            $filterVal = trim((string) $request->get($col, ''));
+            if ($filterVal !== '') {
+                $hasSearchOrFilter = true;
+                if ($col === 'code' && ! preg_match('/^\d+$/', $filterVal)) {
+                    $filtered->whereRaw('1 = 0');
+                } else {
+                    $filtered->where($col, 'LIKE', '%' . $escapeLike($filterVal) . '%');
+                }
+            }
+        }
+
+        $search = trim((string) $request->get('search', ''));
+        if ($search !== '') {
+            $hasSearchOrFilter = true;
+            $escaped = $escapeLike($search);
+            $like = '%' . $escaped . '%';
+            $isDigitsOnly = (bool) preg_match('/^\d+$/', $search);
+
+            $filtered->where(function ($query) use ($like, $isDigitsOnly, $search, $escapeLike) {
+                $query->where('name', 'LIKE', $like)
+                    ->orWhere('phone', 'LIKE', $like)
+                    ->orWhere('email', 'LIKE', $like);
+
+                if ($isDigitsOnly) {
+                    $query->orWhere('code', 'LIKE', $like);
+                    if (strpos($search, '0') !== 0 && strlen($search) >= 7) {
+                        $query->orWhere('phone', 'LIKE', '%0' . $escapeLike($search) . '%');
+                    }
+                }
             });
-        $totalRows = $Filtred->count();
-        
-        // Handle pagination - MySQL requires LIMIT when using OFFSET
-        if ($perPage == '-1' || empty($perPage) || $perPage <= 0) {
-            // Get all records without pagination (no offset/limit)
-            $clients = $Filtred->orderBy($order, $dir)->get();
-        } else {
-            // Ensure perPage is a positive integer
-            $perPage = (int) $perPage;
-            if ($perPage <= 0) {
-                $perPage = 10; // Default to 10 if invalid
-            }
-            // Calculate offset for pagination
-            $offSet = max(0, ($pageStart * $perPage) - $perPage);
-            $clients = $Filtred->offset($offSet)
-                ->limit($perPage)
+        }
+
+        $isUnpaginated = ($perPage == '-1' || empty($perPage) || (int) $perPage <= 0);
+        $useCoveringPass = ! $isUnpaginated
+            && $hasSearchOrFilter
+            && in_array($order, ['id', 'code', 'phone', 'name', 'email'], true)
+            && $this->hasClientsSearchCoverIndex();
+
+        if ($useCoveringPass) {
+            // Single covering-index scan returns exact total count + sorted page IDs with zero table bookmark lookups
+            $perPageInt = max(1, (int) $perPage);
+            $offSet = max(0, ($pageStart * $perPageInt) - $perPageInt);
+
+            $matchingIds = (clone $filtered)
+                ->from(DB::raw('`clients` USE INDEX (`clients_search_cover_idx`)'))
                 ->orderBy($order, $dir)
-                ->get();
-        }
+                ->pluck('id')
+                ->map(static fn ($id) => (int) $id)
+                ->all();
 
-        foreach ($clients as $client) {
+            $totalRows = count($matchingIds);
+            $pageIds = array_slice($matchingIds, $offSet, $perPageInt);
 
-            $client_exist = EcommerceClient::where('deleted_at', '=', null)
-                ->where('client_id', $client->id)->exists();
-
-            if ($client_exist) {
-                $item['client_ecommerce'] = 'yes';
+            if (empty($pageIds)) {
+                $clients = collect();
             } else {
-                $item['client_ecommerce'] = 'no';
+                $byId = Client::query()->whereIn('id', $pageIds)->get()->keyBy('id');
+                $clients = collect($pageIds)
+                    ->map(static fn (int $id) => $byId->get($id))
+                    ->filter()
+                    ->values();
             }
+        } else {
+            $totalRows = (clone $filtered)->count();
 
-            $item['total_amount'] = DB::table('sales')
-                ->where('deleted_at', '=', null)
-                ->where('statut', 'completed')
-                ->where('client_id', $client->id)
-                ->sum('GrandTotal');
+            if ($totalRows === 0) {
+                $clients = collect();
+            } elseif ($isUnpaginated) {
+                $clients = $filtered->orderBy($order, $dir)->get();
+            } else {
+                $perPageInt = max(1, (int) $perPage);
+                $offSet = max(0, ($pageStart * $perPageInt) - $perPageInt);
 
-            $item['total_paid'] = DB::table('sales')
-                ->where('deleted_at', '=', null)
-                ->where('statut', 'completed')
-                ->where('client_id', $client->id)
-                ->sum('paid_amount');
+                $pageIds = (clone $filtered)
+                    ->orderBy($order, $dir)
+                    ->offset($offSet)
+                    ->limit($perPageInt)
+                    ->pluck('id')
+                    ->map(static fn ($id) => (int) $id)
+                    ->all();
 
-            $item['due'] = $item['total_amount'] - $item['total_paid'];
-
-            $item['total_amount_return'] = DB::table('sale_returns')
-                ->where('deleted_at', '=', null)
-                ->where('client_id', $client->id)
-                ->sum('GrandTotal');
-
-            $item['total_paid_return'] = DB::table('sale_returns')
-                ->where('sale_returns.deleted_at', '=', null)
-                ->where('sale_returns.client_id', $client->id)
-                ->sum('paid_amount');
-
-            $item['return_Due'] = $item['total_amount_return'] - $item['total_paid_return'];
-
-            $item['id'] = $client->id;
-            $item['firstname'] = $client->firstname;
-            $item['lastname'] = $client->lastname;
-            $item['name'] = $client->name;
-            $item['username'] = $client->username;
-            $item['company_name'] = $client->company_name;
-            $item['phone'] = $client->phone;
-            $item['display_phone'] = $client->display_phone;
-            $item['tax_number'] = $client->tax_number;
-            $item['code'] = $client->code;
-            $item['email'] = $client->email;
-            $item['woocommerce_id'] = $client->woocommerce_id;
-            $item['country'] = $client->country;
-            $item['city'] = $client->city;
-            $item['state'] = $client->state;
-            $item['zip'] = $client->zip;
-            $item['adresse'] = $client->adresse;
-            $item['is_royalty_eligible'] = $client->is_royalty_eligible;
-            $item['points'] = $client->points;
-            $item['opening_balance'] = $client->opening_balance ?? 0;
-            $item['credit_limit'] = $client->credit_limit ?? 0;
-            $item['available_credit'] = $creditService->availableCredit($client)['available_credit'];
-            $item['net_balance'] = ($client->opening_balance ?? 0) + $item['due'] - $item['return_Due'];
-            $data[] = $item;
+                if (empty($pageIds)) {
+                    $clients = collect();
+                } else {
+                    $byId = Client::query()->whereIn('id', $pageIds)->get()->keyBy('id');
+                    $clients = collect($pageIds)
+                        ->map(static fn (int $id) => $byId->get($id))
+                        ->filter()
+                        ->values();
+                }
+            }
         }
 
-        $company_info = Setting::where('deleted_at', '=', null)->first();
-        $accounts = Account::where('deleted_at', '=', null)->orderBy('id', 'desc')->get(['id', 'account_name']);
+        $data = $this->buildClientRowsData($clients);
 
-        $clientsWithoutEcommerce = \App\Models\Client::where('deleted_at', '=', null)
-            ->whereNotIn('id', function ($query) {
-                $query->select('client_id')->from('ecommerce_clients');
-            })->count();
+        if ($request->boolean('skip_meta')) {
+            return response()->json([
+                'clients' => $data,
+                'totalRows' => $totalRows,
+            ]);
+        }
+
+        $company_info = Setting::whereNull('deleted_at')->first();
+        $accounts = Account::whereNull('deleted_at')->orderBy('id', 'desc')->get(['id', 'account_name']);
+
+        $clientsWithoutEcommerce = DB::table('clients')
+            ->whereNull('clients.deleted_at')
+            ->leftJoin('ecommerce_clients', 'ecommerce_clients.client_id', '=', 'clients.id')
+            ->whereNull('ecommerce_clients.client_id')
+            ->count();
 
         $payment_methods = PaymentMethod::whereNull('deleted_at')->get(['id', 'name']);
 
@@ -162,6 +178,595 @@ class ClientController extends BaseController
             'clients_without_ecommerce' => $clientsWithoutEcommerce,
             'accounts' => $accounts,
             'payment_methods' => $payment_methods,
+        ]);
+    }
+
+    /**
+     * Batch-hydrate financial, ecommerce, and credit metrics for a collection of clients without N+1 queries.
+     */
+    private function buildClientRowsData($clients): array
+    {
+        if ($clients->isEmpty()) {
+            return [];
+        }
+
+        $clientIds = $clients->pluck('id')->map(static fn ($id) => (int) $id)->unique()->values()->all();
+
+        $ecommerceSet = array_fill_keys(
+            DB::table('ecommerce_clients')
+                ->whereNull('deleted_at')
+                ->whereIn('client_id', $clientIds)
+                ->pluck('client_id')
+                ->map(static fn ($id) => (int) $id)
+                ->all(),
+            true
+        );
+
+        $salesTotalsByClient = [];
+        foreach (
+            DB::table('sales')
+                ->whereNull('deleted_at')
+                ->where('statut', 'completed')
+                ->whereIn('client_id', $clientIds)
+                ->groupBy('client_id')
+                ->selectRaw('client_id, COALESCE(SUM(GrandTotal), 0) AS total_amount, COALESCE(SUM(paid_amount), 0) AS total_paid')
+                ->get() as $row
+        ) {
+            $salesTotalsByClient[(int) $row->client_id] = [
+                'total_amount' => (float) $row->total_amount,
+                'total_paid' => (float) $row->total_paid,
+            ];
+        }
+
+        $returnTotalsByClient = [];
+        foreach (
+            DB::table('sale_returns')
+                ->whereNull('deleted_at')
+                ->whereIn('client_id', $clientIds)
+                ->groupBy('client_id')
+                ->selectRaw('client_id, COALESCE(SUM(GrandTotal), 0) AS total_amount_return, COALESCE(SUM(paid_amount), 0) AS total_paid_return')
+                ->get() as $row
+        ) {
+            $returnTotalsByClient[(int) $row->client_id] = [
+                'total_amount_return' => (float) $row->total_amount_return,
+                'total_paid_return' => (float) $row->total_paid_return,
+            ];
+        }
+
+        // Batch credit usage calculation matching CustomerCreditService::availableCredit()
+        $invoiceDueByClient = [];
+        $unpaidSales = DB::table('sales')
+            ->whereNull('deleted_at')
+            ->where('statut', 'completed')
+            ->whereIn('client_id', $clientIds)
+            ->whereRaw('(COALESCE(GrandTotal, 0) - COALESCE(paid_amount, 0)) > 0.009')
+            ->get(['id', 'client_id', 'GrandTotal', 'paid_amount']);
+
+        if ($unpaidSales->isNotEmpty()) {
+            $unpaidSaleIds = $unpaidSales->pluck('id')->map(static fn ($id) => (int) $id)->all();
+
+            static $hasReturnStatut = null;
+            static $hasSaleExchanges = null;
+            if ($hasReturnStatut === null) {
+                $hasReturnStatut = Schema::hasColumn('sale_returns', 'statut');
+                $hasSaleExchanges = Schema::hasTable('sale_exchanges');
+            }
+
+            $linkedReturnDueBySale = [];
+            $linkedReturnQuery = DB::table('sale_returns')
+                ->whereNull('deleted_at')
+                ->whereIn('sale_id', $unpaidSaleIds);
+            if ($hasReturnStatut) {
+                $linkedReturnQuery->whereNotIn('statut', ['cancelled', 'canceled', 'voided']);
+            }
+            foreach (
+                $linkedReturnQuery
+                    ->groupBy('sale_id')
+                    ->selectRaw('sale_id, SUM(GREATEST(0, COALESCE(GrandTotal, 0) - COALESCE(paid_amount, 0))) AS return_due')
+                    ->get() as $lr
+            ) {
+                $linkedReturnDueBySale[(int) $lr->sale_id] = (float) $lr->return_due;
+            }
+
+            $exchangeCreditBySale = [];
+            if ($hasSaleExchanges) {
+                $exchanges = DB::table('sale_exchanges')
+                    ->join('sale_returns', 'sale_returns.id', '=', 'sale_exchanges.sale_return_id')
+                    ->join('sales as original_sales', 'original_sales.id', '=', 'sale_exchanges.original_sale_id')
+                    ->whereIn('sale_exchanges.replacement_sale_id', $unpaidSaleIds)
+                    ->where('sale_exchanges.status', 'completed')
+                    ->whereNull('sale_returns.deleted_at')
+                    ->get([
+                        'sale_exchanges.replacement_sale_id',
+                        'sale_returns.GrandTotal',
+                        'sale_returns.paid_amount',
+                        'original_sales.paid_amount as original_paid_amount',
+                    ]);
+                foreach ($exchanges as $ex) {
+                    $repId = (int) $ex->replacement_sale_id;
+                    if (! isset($exchangeCreditBySale[$repId])) {
+                        $exchangeCreditBySale[$repId] = min(
+                            max(0.0, (float) $ex->GrandTotal - (float) $ex->paid_amount),
+                            max(0.0, (float) $ex->original_paid_amount)
+                        );
+                    }
+                }
+            }
+
+            foreach ($unpaidSales as $saleRow) {
+                $sid = (int) $saleRow->id;
+                $cid = (int) $saleRow->client_id;
+                $base = max(0.0, round((float) $saleRow->GrandTotal - (float) $saleRow->paid_amount, 2));
+                $outstanding = max(
+                    0.0,
+                    round($base - ($linkedReturnDueBySale[$sid] ?? 0.0) - ($exchangeCreditBySale[$sid] ?? 0.0), 2)
+                );
+                $invoiceDueByClient[$cid] = ($invoiceDueByClient[$cid] ?? 0.0) + $outstanding;
+            }
+        }
+
+        static $hasShipmentItems = null;
+        if ($hasShipmentItems === null) {
+            $hasShipmentItems = Schema::hasTable('shipment_items');
+        }
+
+        $reservedCreditByClient = [];
+        if ($hasShipmentItems) {
+            $orderedShipments = DB::table('shipment_items')
+                ->join('shipments', 'shipment_items.shipment_id', '=', 'shipments.id')
+                ->join('sales', 'shipments.sale_id', '=', 'sales.id')
+                ->whereNull('shipments.deleted_at')
+                ->whereNull('sales.deleted_at')
+                ->whereIn('sales.client_id', $clientIds)
+                ->where('sales.statut', 'ordered')
+                ->groupBy('sales.id', 'sales.client_id', 'sales.GrandTotal', 'sales.paid_amount')
+                ->selectRaw('sales.client_id, sales.GrandTotal, sales.paid_amount, SUM(shipment_items.item_total) AS shipped_total')
+                ->get();
+
+            foreach ($orderedShipments as $os) {
+                $cid = (int) $os->client_id;
+                $saleDue = max(0.0, (float) $os->GrandTotal - (float) $os->paid_amount);
+                $shippedUnpaid = max(0.0, (float) $os->shipped_total - (float) $os->paid_amount);
+                $reservedCreditByClient[$cid] = ($reservedCreditByClient[$cid] ?? 0.0) + min($saleDue, $shippedUnpaid);
+            }
+        }
+
+        $data = [];
+        foreach ($clients as $client) {
+            $cid = (int) $client->id;
+            $salesTotals = $salesTotalsByClient[$cid] ?? ['total_amount' => 0.0, 'total_paid' => 0.0];
+            $returnTotals = $returnTotalsByClient[$cid] ?? ['total_amount_return' => 0.0, 'total_paid_return' => 0.0];
+
+            $totalAmount = $salesTotals['total_amount'];
+            $totalPaid = $salesTotals['total_paid'];
+            $due = $totalAmount - $totalPaid;
+
+            $totalAmountReturn = $returnTotals['total_amount_return'];
+            $totalPaidReturn = $returnTotals['total_paid_return'];
+            $returnDue = $totalAmountReturn - $totalPaidReturn;
+
+            $openingBalance = (float) ($client->opening_balance ?? 0);
+            $creditLimit = max(0.0, round((float) ($client->credit_limit ?? 0), 2));
+            $creditUsed = max(
+                0.0,
+                round($openingBalance + ($invoiceDueByClient[$cid] ?? 0.0) + round($reservedCreditByClient[$cid] ?? 0.0, 2), 2)
+            );
+            $availableCredit = (float) max(0.0, round($creditLimit - $creditUsed, 2));
+
+            $data[] = [
+                'client_ecommerce' => isset($ecommerceSet[$cid]) ? 'yes' : 'no',
+                'total_amount' => $totalAmount,
+                'total_paid' => $totalPaid,
+                'due' => $due,
+                'total_amount_return' => $totalAmountReturn,
+                'total_paid_return' => $totalPaidReturn,
+                'return_Due' => $returnDue,
+                'id' => $client->id,
+                'firstname' => $client->firstname,
+                'lastname' => $client->lastname,
+                'name' => $client->name,
+                'username' => $client->username,
+                'company_name' => $client->company_name,
+                'phone' => $client->phone,
+                'display_phone' => $client->display_phone,
+                'tax_number' => $client->tax_number,
+                'code' => $client->code,
+                'email' => $client->email,
+                'woocommerce_id' => $client->woocommerce_id,
+                'country' => $client->country,
+                'city' => $client->city,
+                'state' => $client->state,
+                'zip' => $client->zip,
+                'adresse' => $client->adresse,
+                'is_royalty_eligible' => $client->is_royalty_eligible,
+                'points' => $client->points,
+                'opening_balance' => $client->opening_balance ?? 0,
+                'credit_limit' => $client->credit_limit ?? 0,
+                'available_credit' => $availableCredit,
+                'net_balance' => $openingBalance + $due - $returnDue,
+            ];
+        }
+
+        return $data;
+    }
+
+    // ------------- Export ALL Customers With Every Detail -------------\\
+
+    public function exportAll(Request $request)
+    {
+        $this->authorizeForUser($request->user('api'), 'view', Client::class);
+
+        $escapeLike = static function (string $value): string {
+            return addcslashes($value, '%_\\');
+        };
+
+        $allowedSorts = [
+            'id', 'code', 'name', 'firstname', 'lastname', 'username',
+            'company_name', 'phone', 'email', 'country', 'state', 'city',
+            'zip', 'points', 'opening_balance', 'credit_limit', 'created_at',
+        ];
+        $sortField = in_array($request->get('SortField'), $allowedSorts, true)
+            ? $request->get('SortField')
+            : 'id';
+        $sortDir = strtolower((string) $request->get('SortType', 'desc')) === 'asc' ? 'asc' : 'desc';
+
+        $clientsQuery = DB::table('clients')->whereNull('deleted_at');
+
+        foreach (['name', 'code', 'phone', 'email'] as $filterCol) {
+            $val = trim((string) $request->get($filterCol, ''));
+            if ($val !== '') {
+                $clientsQuery->where($filterCol, 'LIKE', '%' . $escapeLike($val) . '%');
+            }
+        }
+
+        $search = trim((string) $request->get('search', ''));
+        if ($search !== '') {
+            $like = '%' . $escapeLike($search) . '%';
+            $clientsQuery->where(function ($q) use ($like) {
+                $q->where('name', 'LIKE', $like)
+                    ->orWhere('code', 'LIKE', $like)
+                    ->orWhere('phone', 'LIKE', $like)
+                    ->orWhere('email', 'LIKE', $like)
+                    ->orWhere('company_name', 'LIKE', $like)
+                    ->orWhere('city', 'LIKE', $like);
+            });
+        }
+
+        // 1. Pre-aggregate sales metrics per client_id in one grouped query
+        $salesByClient = [];
+        if (Schema::hasTable('sales')) {
+            $salesRows = DB::table('sales')
+                ->whereNull('deleted_at')
+                ->whereNotIn('statut', ['cancelled', 'canceled', 'voided'])
+                ->groupBy('client_id')
+                ->selectRaw("
+                    client_id,
+                    SUM(CASE WHEN statut = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+                    SUM(CASE WHEN statut = 'ordered' THEN 1 ELSE 0 END) AS ordered_count,
+                    SUM(CASE WHEN statut = 'completed' THEN COALESCE(GrandTotal, 0) ELSE 0 END) AS total_amount,
+                    SUM(CASE WHEN statut = 'completed' THEN COALESCE(paid_amount, 0) ELSE 0 END) AS total_paid,
+                    MAX(date) AS last_sale_date
+                ")
+                ->cursor();
+
+            foreach ($salesRows as $row) {
+                $cid = (int) $row->client_id;
+                $salesByClient[$cid] = [
+                    (int) $row->completed_count,
+                    (int) $row->ordered_count,
+                    round((float) $row->total_amount, 2),
+                    round((float) $row->total_paid, 2),
+                    $row->last_sale_date ? (string) $row->last_sale_date : '',
+                ];
+            }
+        }
+
+        // 2. Pre-aggregate sale returns per client_id in one grouped query
+        $returnsByClient = [];
+        if (Schema::hasTable('sale_returns')) {
+            $returnRows = DB::table('sale_returns')
+                ->whereNull('deleted_at')
+                ->groupBy('client_id')
+                ->selectRaw('
+                    client_id,
+                    COUNT(*) AS return_count,
+                    SUM(COALESCE(GrandTotal, 0)) AS total_return_amount,
+                    SUM(COALESCE(paid_amount, 0)) AS total_return_paid
+                ')
+                ->cursor();
+
+            foreach ($returnRows as $row) {
+                $cid = (int) $row->client_id;
+                $returnsByClient[$cid] = [
+                    (int) $row->return_count,
+                    round((float) $row->total_return_amount, 2),
+                    round((float) $row->total_return_paid, 2),
+                ];
+            }
+        }
+
+        // 3. Pre-aggregate exact credit usage per client_id (matching CustomerCreditService)
+        $invoiceDueByClient = [];
+        if (Schema::hasTable('sales')) {
+            $linkedReturnDueBySale = [];
+            if (Schema::hasTable('sale_returns')) {
+                $linkedReturnQuery = DB::table('sale_returns')
+                    ->whereNull('deleted_at')
+                    ->whereNotNull('sale_id');
+                if (Schema::hasColumn('sale_returns', 'statut')) {
+                    $linkedReturnQuery->whereNotIn('statut', ['cancelled', 'canceled', 'voided']);
+                }
+                $linkedReturns = $linkedReturnQuery
+                    ->groupBy('sale_id')
+                    ->selectRaw('sale_id, SUM(GREATEST(0, COALESCE(GrandTotal, 0) - COALESCE(paid_amount, 0))) AS return_due')
+                    ->get();
+                foreach ($linkedReturns as $lr) {
+                    $linkedReturnDueBySale[(int) $lr->sale_id] = (float) $lr->return_due;
+                }
+            }
+
+            $exchangeCreditBySale = [];
+            if (Schema::hasTable('sale_exchanges') && Schema::hasTable('sale_returns')) {
+                $exchanges = DB::table('sale_exchanges')
+                    ->join('sale_returns', 'sale_returns.id', '=', 'sale_exchanges.sale_return_id')
+                    ->join('sales as original_sales', 'original_sales.id', '=', 'sale_exchanges.original_sale_id')
+                    ->where('sale_exchanges.status', 'completed')
+                    ->whereNull('sale_returns.deleted_at')
+                    ->get([
+                        'sale_exchanges.replacement_sale_id',
+                        'sale_returns.GrandTotal',
+                        'sale_returns.paid_amount',
+                        'original_sales.paid_amount as original_paid_amount',
+                    ]);
+                foreach ($exchanges as $ex) {
+                    $repId = (int) $ex->replacement_sale_id;
+                    if (!isset($exchangeCreditBySale[$repId])) {
+                        $exchangeCreditBySale[$repId] = min(
+                            max(0.0, (float) $ex->GrandTotal - (float) $ex->paid_amount),
+                            max(0.0, (float) $ex->original_paid_amount)
+                        );
+                    }
+                }
+            }
+
+            $unpaidSales = DB::table('sales')
+                ->whereNull('deleted_at')
+                ->where('statut', 'completed')
+                ->whereRaw('(COALESCE(GrandTotal, 0) - COALESCE(paid_amount, 0)) > 0.009')
+                ->select(['id', 'client_id', 'GrandTotal', 'paid_amount'])
+                ->cursor();
+
+            foreach ($unpaidSales as $saleRow) {
+                $sid = (int) $saleRow->id;
+                $cid = (int) $saleRow->client_id;
+                $base = max(0.0, round((float) $saleRow->GrandTotal - (float) $saleRow->paid_amount, 2));
+                $outstanding = max(
+                    0.0,
+                    round($base - ($linkedReturnDueBySale[$sid] ?? 0.0) - ($exchangeCreditBySale[$sid] ?? 0.0), 2)
+                );
+                if ($outstanding > 0) {
+                    $invoiceDueByClient[$cid] = ($invoiceDueByClient[$cid] ?? 0.0) + $outstanding;
+                }
+            }
+        }
+
+        $reservedCreditByClient = [];
+        if (Schema::hasTable('shipment_items') && Schema::hasTable('shipments') && Schema::hasTable('sales')) {
+            $orderedShipments = DB::table('shipment_items')
+                ->join('shipments', 'shipment_items.shipment_id', '=', 'shipments.id')
+                ->join('sales', 'shipments.sale_id', '=', 'sales.id')
+                ->whereNull('shipments.deleted_at')
+                ->whereNull('sales.deleted_at')
+                ->where('sales.statut', 'ordered')
+                ->groupBy('sales.id', 'sales.client_id', 'sales.GrandTotal', 'sales.paid_amount')
+                ->selectRaw('sales.client_id, sales.GrandTotal, sales.paid_amount, SUM(shipment_items.item_total) AS shipped_total')
+                ->cursor();
+
+            foreach ($orderedShipments as $os) {
+                $cid = (int) $os->client_id;
+                $saleDue = max(0.0, (float) $os->GrandTotal - (float) $os->paid_amount);
+                $shippedUnpaid = max(0.0, (float) $os->shipped_total - (float) $os->paid_amount);
+                $reserved = min($saleDue, $shippedUnpaid);
+                if ($reserved > 0) {
+                    $reservedCreditByClient[$cid] = ($reservedCreditByClient[$cid] ?? 0.0) + $reserved;
+                }
+            }
+        }
+
+        // 4. Preload ecommerce & portal account info
+        $ecommerceByClient = [];
+        if (Schema::hasTable('ecommerce_clients')) {
+            foreach (DB::table('ecommerce_clients')->whereNull('deleted_at')->get(['client_id', 'email']) as $ec) {
+                $ecommerceByClient[(int) $ec->client_id] = (string) ($ec->email ?? '');
+            }
+        }
+
+        $portalByClient = [];
+        if (Schema::hasTable('portal_clients')) {
+            foreach (DB::table('portal_clients')->get(['client_id', 'email', 'status']) as $pc) {
+                $portalByClient[(int) $pc->client_id] = [
+                    'enabled' => ((int) $pc->status === 1),
+                    'email' => (string) ($pc->email ?? ''),
+                ];
+            }
+        }
+
+        // 5. Preload any active customer custom fields & values
+        $customFields = [];
+        $customValuesByClient = [];
+        if (Schema::hasTable('custom_fields') && Schema::hasTable('custom_field_values')) {
+            $cfQuery = DB::table('custom_fields')
+                ->where('entity_type', 'client')
+                ->whereNull('deleted_at');
+            if (Schema::hasColumn('custom_fields', 'is_active')) {
+                $cfQuery->where('is_active', 1);
+            }
+            if (Schema::hasColumn('custom_fields', 'sort_order')) {
+                $cfQuery->orderBy('sort_order');
+            }
+            $customFields = $cfQuery->orderBy('id')->get(['id', 'name', 'field_type'])->all();
+
+            if (!empty($customFields)) {
+                $cfIds = array_map(static fn ($f) => (int) $f->id, $customFields);
+                $cfValues = DB::table('custom_field_values')
+                    ->where('entity_type', Client::class)
+                    ->whereIn('custom_field_id', $cfIds)
+                    ->whereNull('deleted_at')
+                    ->get(['entity_id', 'custom_field_id', 'value']);
+                foreach ($cfValues as $cfv) {
+                    $customValuesByClient[(int) $cfv->entity_id][(int) $cfv->custom_field_id] = $cfv->value;
+                }
+            }
+        }
+
+        $headings = [
+            'Customer ID',
+            'Code',
+            'Full Name',
+            'First Name',
+            'Last Name',
+            'Username',
+            'Company Name',
+            'Phone',
+            'Email',
+            'Tax Number',
+            'Country',
+            'State',
+            'City',
+            'Zip / Postal Code',
+            'Address',
+            'Loyalty Eligible',
+            'Loyalty Points',
+            'Credit Limit',
+            'Credit Used',
+            'Available Credit',
+            'Opening Balance',
+            'Completed Invoices',
+            'Ordered Invoices',
+            'Total Sale Amount',
+            'Total Sale Paid',
+            'Total Sale Due',
+            'Return Count',
+            'Total Sale Return Amount',
+            'Total Sale Return Paid',
+            'Total Sale Return Due',
+            'Net Balance Due',
+            'Last Sale Date',
+            'Ecommerce Account',
+            'Ecommerce Email',
+            'Portal Access',
+            'Portal Email',
+            'WooCommerce ID',
+            'QuickBooks ID',
+            'Created At',
+            'Updated At',
+        ];
+
+        foreach ($customFields as $cf) {
+            $headings[] = (string) $cf->name;
+        }
+
+        $hasQuickbooksCol = Schema::hasColumn('clients', 'quickbooks_id');
+        $selectCols = [
+            'id', 'code', 'name', 'firstname', 'lastname', 'username', 'company_name',
+            'phone', 'email', 'tax_number', 'country', 'state', 'city', 'zip', 'adresse',
+            'is_royalty_eligible', 'points', 'credit_limit', 'opening_balance',
+            'woocommerce_id', 'created_at', 'updated_at',
+        ];
+        if ($hasQuickbooksCol) {
+            $selectCols[] = 'quickbooks_id';
+        }
+
+        $rows = [];
+        foreach ($clientsQuery->select($selectCols)->orderBy($sortField, $sortDir)->cursor() as $client) {
+            $cid = (int) $client->id;
+            $sales = $salesByClient[$cid] ?? [0, 0, 0.0, 0.0, ''];
+            $returns = $returnsByClient[$cid] ?? [0, 0.0, 0.0];
+
+            $totalSaleAmount = $sales[2];
+            $totalSalePaid = $sales[3];
+            $saleDue = round($totalSaleAmount - $totalSalePaid, 2);
+
+            $totalReturnAmount = $returns[1];
+            $totalReturnPaid = $returns[2];
+            $returnDue = round($totalReturnAmount - $totalReturnPaid, 2);
+
+            $openingBalance = round((float) ($client->opening_balance ?? 0), 2);
+            $netBalanceDue = round($openingBalance + $saleDue - $returnDue, 2);
+
+            $creditLimit = max(0.0, round((float) ($client->credit_limit ?? 0), 2));
+            $creditUsed = max(
+                0.0,
+                round($openingBalance + ($invoiceDueByClient[$cid] ?? 0.0) + ($reservedCreditByClient[$cid] ?? 0.0), 2)
+            );
+            $availableCredit = max(0.0, round($creditLimit - $creditUsed, 2));
+
+            $hasEcommerce = array_key_exists($cid, $ecommerceByClient);
+            $portal = $portalByClient[$cid] ?? null;
+
+            $row = [
+                $cid,
+                $client->code !== null ? (string) $client->code : '',
+                (string) ($client->name ?? ''),
+                (string) ($client->firstname ?? ''),
+                (string) ($client->lastname ?? ''),
+                (string) ($client->username ?? ''),
+                (string) ($client->company_name ?? ''),
+                (string) ($client->phone ?? ''),
+                (string) ($client->email ?? ''),
+                (string) ($client->tax_number ?? ''),
+                (string) ($client->country ?? ''),
+                (string) ($client->state ?? ''),
+                (string) ($client->city ?? ''),
+                (string) ($client->zip ?? ''),
+                (string) ($client->adresse ?? ''),
+                ((int) ($client->is_royalty_eligible ?? 0) === 1) ? 'Yes' : 'No',
+                round((float) ($client->points ?? 0), 2),
+                $creditLimit,
+                $creditUsed,
+                $availableCredit,
+                $openingBalance,
+                $sales[0],
+                $sales[1],
+                $totalSaleAmount,
+                $totalSalePaid,
+                $saleDue,
+                $returns[0],
+                $totalReturnAmount,
+                $totalReturnPaid,
+                $returnDue,
+                $netBalanceDue,
+                $sales[4],
+                $hasEcommerce ? 'Yes' : 'No',
+                $hasEcommerce ? $ecommerceByClient[$cid] : '',
+                ($portal && $portal['enabled']) ? 'Enabled' : 'Disabled',
+                $portal ? $portal['email'] : '',
+                $client->woocommerce_id !== null ? (string) $client->woocommerce_id : '',
+                ($hasQuickbooksCol && $client->quickbooks_id !== null) ? (string) $client->quickbooks_id : '',
+                $client->created_at ? (string) $client->created_at : '',
+                $client->updated_at ? (string) $client->updated_at : '',
+            ];
+
+            if (!empty($customFields)) {
+                foreach ($customFields as $cf) {
+                    $rawVal = $customValuesByClient[$cid][(int) $cf->id] ?? null;
+                    if ($rawVal === null || $rawVal === '') {
+                        $row[] = '';
+                    } elseif ($cf->field_type === 'checkbox') {
+                        $row[] = ($rawVal === '1' || $rawVal === 1 || $rawVal === true) ? 'Yes' : 'No';
+                    } else {
+                        $row[] = (string) $rawVal;
+                    }
+                }
+            }
+
+            $rows[] = $row;
+        }
+
+        return response()->json([
+            'headings' => $headings,
+            'rows' => $rows,
+            'total' => count($rows),
         ]);
     }
 
@@ -452,6 +1057,25 @@ class ClientController extends BaseController
         return response()->json($clients);
     }
 
+    private function hasClientsSearchCoverIndex(): bool
+    {
+        static $hasCoverIdx = null;
+        if ($hasCoverIdx !== null) {
+            return $hasCoverIdx;
+        }
+        if (DB::getDriverName() !== 'mysql') {
+            return $hasCoverIdx = false;
+        }
+        try {
+            $rows = DB::select("SHOW INDEX FROM `clients` WHERE Key_name = 'clients_search_cover_idx'");
+            $hasCoverIdx = ! empty($rows);
+        } catch (\Throwable $e) {
+            $hasCoverIdx = false;
+        }
+
+        return $hasCoverIdx;
+    }
+
     public function search(Request $request)
     {
         if (! $request->user('api')->can('create', \App\Models\Sale::class)) {
@@ -461,22 +1085,24 @@ class ClientController extends BaseController
         $search = trim((string) $request->input('q', ''));
         $limit = min(max((int) $request->input('limit', 20), 1), 50);
         $digits = preg_replace('/\D+/', '', $search) ?? '';
+        $escapedSearch = addcslashes($search, '%_\\');
 
         $clientsQuery = Client::query()->whereNull('deleted_at');
+        if ($search !== '' && $this->hasClientsSearchCoverIndex()) {
+            $clientsQuery->from(DB::raw('`clients` USE INDEX (`clients_search_cover_idx`)'));
+        }
 
         if ($search !== '') {
-            $clientsQuery->where(function ($q) use ($search, $digits) {
-                $q->where('name', 'LIKE', "%{$search}%")
-                    ->orWhere('phone', 'LIKE', "%{$search}%");
+            $clientsQuery->where(function ($q) use ($escapedSearch, $digits) {
+                $q->where('name', 'LIKE', "%{$escapedSearch}%")
+                    ->orWhere('phone', 'LIKE', "%{$escapedSearch}%");
 
                 if ($digits !== '') {
-                    // If search digits start with 0, also search without that leading zero.
                     $noLeading = ltrim($digits, '0');
                     $q->orWhere('phone', 'LIKE', "%{$digits}%");
                     if ($noLeading !== '' && $noLeading !== $digits) {
                         $q->orWhere('phone', 'LIKE', "%{$noLeading}%");
                     }
-                    // If search digits do not start with 0, also search with a leading zero.
                     if (strpos($digits, '0') !== 0) {
                         $q->orWhere('phone', 'LIKE', "%0{$digits}%");
                     }

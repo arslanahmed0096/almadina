@@ -9,6 +9,7 @@ use App\Models\ProductVariant;
 use App\Services\ProductMarginPricingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class PricingLevelController extends Controller
@@ -45,6 +46,11 @@ class PricingLevelController extends Controller
         $query = PricingLevel::query()
             ->with(['brand:id,name', 'category:id,name', 'user:id,username'])
             ->whereNull('deleted_at');
+
+        if (Schema::hasColumn('pricing_levels', 'entry_type')) {
+            $entryType = $request->input('entry_type', 'standard') === 'fix_price' ? 'fix_price' : 'standard';
+            $query->where('entry_type', $entryType);
+        }
 
         if (! $user->hasRecordView()) {
             $query->where('user_id', $user->id);
@@ -101,14 +107,15 @@ class PricingLevelController extends Controller
         $prepared = $this->prepareDetails($validated, $request->user('api'));
 
         $entry = DB::transaction(function () use ($request, $validated, $prepared) {
-            $entry = PricingLevel::create([
+            $entry = PricingLevel::create(array_filter([
+                'entry_type' => Schema::hasColumn('pricing_levels', 'entry_type') ? 'standard' : null,
                 'date' => now()->toDateString(),
                 'time' => now()->toTimeString(),
                 'brand_id' => $validated['brand_id'],
                 'category_id' => $validated['category_id'],
                 'user_id' => $request->user('api')->id,
                 'total_products' => collect($prepared)->pluck('product_id')->unique()->count(),
-            ]);
+            ], fn ($value) => $value !== null));
 
             $this->applyAndStoreDetails($entry, $prepared);
 
@@ -183,6 +190,7 @@ class PricingLevelController extends Controller
         return response()->json([
             'entry' => [
                 'id' => $entry->id,
+                'entry_type' => $entry->entry_type ?? 'standard',
                 'date' => $entry->date?->toDateString(),
                 'brand_id' => $entry->brand_id,
                 'brand' => $entry->brand?->name ?: 'N/D',
@@ -246,6 +254,194 @@ class PricingLevelController extends Controller
         return response()->json(['success' => true]);
     }
 
+    /**
+     * Create a new Fix Price Level entry, updating only Fixed Price (invoice_print_price)
+     * on matching products/variants without altering any other pricing level fields.
+     */
+    public function storeFixPrice(Request $request)
+    {
+        $this->authorizePricingLevel($request, ['pricing_level_add', 'pricing_level_edit']);
+        $validated = $this->validateFixPriceEntry($request);
+        $prepared = $this->prepareFixPriceDetails($validated, $request->user('api'));
+
+        $entry = DB::transaction(function () use ($request, $validated, $prepared) {
+            $entry = PricingLevel::create(array_filter([
+                'entry_type' => Schema::hasColumn('pricing_levels', 'entry_type') ? 'fix_price' : null,
+                'date' => now()->toDateString(),
+                'time' => now()->toTimeString(),
+                'brand_id' => $validated['brand_id'],
+                'category_id' => $validated['category_id'],
+                'user_id' => $request->user('api')->id,
+                'total_products' => collect($prepared)->pluck('product_id')->unique()->count(),
+            ], fn ($value) => $value !== null));
+
+            $this->applyAndStoreFixPriceDetails($entry, $prepared);
+
+            return $entry;
+        });
+
+        return response()->json([
+            'success' => true,
+            'id' => $entry->id,
+            'updated_count' => count($prepared),
+            'message' => 'Fix price level entry created successfully.',
+        ], 201);
+    }
+
+    /**
+     * Update an existing Fix Price Level entry, updating only Fixed Price (invoice_print_price).
+     */
+    public function updateFixPrice(Request $request, $id)
+    {
+        $this->authorizePricingLevel($request, ['pricing_level_edit', 'pricing_level_add']);
+        $entry = $this->findVisibleEntry($request, $id);
+        $validated = $this->validateFixPriceEntry($request);
+
+        if ((int) $entry->brand_id !== (int) $validated['brand_id'] ||
+            (int) $entry->category_id !== (int) $validated['category_id']) {
+            throw ValidationException::withMessages([
+                'entry' => ['The brand and category of an existing fix price level entry cannot be changed.'],
+            ]);
+        }
+
+        $prepared = $this->prepareFixPriceDetails($validated, $request->user('api'));
+
+        DB::transaction(function () use ($entry, $prepared) {
+            $entry->details()->delete();
+            $entry->update([
+                'total_products' => collect($prepared)->pluck('product_id')->unique()->count(),
+            ]);
+            $this->applyAndStoreFixPriceDetails($entry, $prepared);
+        });
+
+        return response()->json([
+            'success' => true,
+            'updated_count' => count($prepared),
+            'message' => 'Fix price level entry updated successfully.',
+        ]);
+    }
+
+    private function validateFixPriceEntry(Request $request): array
+    {
+        return $request->validate([
+            'brand_id' => ['required', 'integer', 'exists:brands,id'],
+            'category_id' => ['required', 'integer', 'exists:categories,id'],
+            'details' => ['required', 'array', 'min:1'],
+            'details.*.product_id' => ['required', 'integer', 'exists:products,id'],
+            'details.*.product_variant_id' => ['nullable', 'integer', 'exists:product_variants,id'],
+            'details.*.invoice_print_price' => ['required', 'numeric', 'min:0'],
+        ]);
+    }
+
+    private function prepareFixPriceDetails(array $validated, $user): array
+    {
+        $productIds = collect($validated['details'])->pluck('product_id')->unique()->values();
+        $products = Product::query()
+            ->visibleTo($user)
+            ->whereIn('id', $productIds)
+            ->whereNull('deleted_at')
+            ->where('is_active', 1)
+            ->get()
+            ->keyBy('id');
+
+        if ($products->count() !== $productIds->count()) {
+            throw ValidationException::withMessages(['details' => ['One or more products are unavailable.']]);
+        }
+
+        $seen = [];
+        $rows = [];
+        foreach ($validated['details'] as $detail) {
+            $product = $products->get((int) $detail['product_id']);
+            if ((int) $product->brand_id !== (int) $validated['brand_id'] ||
+                (int) $product->category_id !== (int) $validated['category_id']) {
+                throw ValidationException::withMessages([
+                    'details' => ['Every product must belong to the selected brand and category.'],
+                ]);
+            }
+
+            $variantId = $detail['product_variant_id'] ?? null;
+            if ($product->type === 'is_variant') {
+                if (! $variantId || ! ProductVariant::where('id', $variantId)
+                    ->where('product_id', $product->id)
+                    ->whereNull('deleted_at')
+                    ->exists()) {
+                    throw ValidationException::withMessages([
+                        'details' => ["A valid variant is required for {$product->name}."],
+                    ]);
+                }
+            } elseif ($variantId) {
+                throw ValidationException::withMessages([
+                    'details' => ["{$product->name} does not accept variant pricing."],
+                ]);
+            }
+
+            $key = $this->detailKey($product->id, $variantId);
+            if (isset($seen[$key])) {
+                throw ValidationException::withMessages(['details' => ['Duplicate product rows are not allowed.']]);
+            }
+            $seen[$key] = true;
+
+            $rows[] = [
+                'product_id' => $product->id,
+                'product_variant_id' => $variantId ? (int) $variantId : null,
+                'invoice_print_price' => (float) $detail['invoice_print_price'],
+            ];
+        }
+
+        return $rows;
+    }
+
+    private function applyAndStoreFixPriceDetails(PricingLevel $entry, array $rows): void
+    {
+        $pricingService = app(ProductMarginPricingService::class);
+
+        foreach ($rows as $row) {
+            if ($row['product_variant_id']) {
+                $model = ProductVariant::where('product_id', $row['product_id'])
+                    ->whereNull('deleted_at')
+                    ->findOrFail($row['product_variant_id']);
+            } else {
+                $model = Product::whereNull('deleted_at')->findOrFail($row['product_id']);
+            }
+
+            $purchasePrice = (float) $pricingService->effectivePurchasePrice($model)['price'];
+            $furtherDiscountedPrice = (float) ($model->further_discounted_price ?? $purchasePrice);
+            $wholesale = (float) ($model instanceof ProductVariant ? ($model->wholesale ?? 0) : ($model->wholesale_price ?? 0));
+
+            $model->invoice_print_price = $row['invoice_print_price'];
+            $model->save();
+
+            PricingLevelDetail::create([
+                'pricing_level_id' => $entry->id,
+                'product_id' => $row['product_id'],
+                'product_variant_id' => $row['product_variant_id'],
+                'company_rb_price' => (float) ($model->company_rb_price ?? 0),
+                'mrp_price' => (float) ($model->mrp_price ?? 0),
+                'cost' => (float) ($model->cost ?? 0),
+                'purchase_price' => $purchasePrice,
+                'pricing_margins' => $model->pricing_margins ?: [],
+                'further_discounts' => $model->further_discounts ?: [],
+                'further_discounted_price' => $furtherDiscountedPrice,
+                'fix_price' => (float) ($model->fix_price ?? 0),
+                'invoice_print_price' => (float) $model->invoice_print_price,
+                'price' => (float) ($model->price ?? 0),
+                'wholesale_price' => $wholesale,
+                'min_price' => (float) ($model->min_price ?? 0),
+                'previous_company_rb_price' => (float) ($model->company_rb_price ?? 0),
+                'previous_mrp_price' => (float) ($model->mrp_price ?? 0),
+                'previous_cost' => (float) ($model->cost ?? 0),
+                'previous_purchase_price' => $purchasePrice,
+                'previous_pricing_margins' => $model->pricing_margins ?: [],
+                'previous_further_discounts' => $model->further_discounts ?: [],
+                'previous_further_discounted_price' => $furtherDiscountedPrice,
+                'previous_fix_price' => (float) ($model->fix_price ?? 0),
+                'previous_price' => (float) ($model->price ?? 0),
+                'previous_wholesale_price' => $wholesale,
+                'previous_min_price' => (float) ($model->min_price ?? 0),
+            ]);
+        }
+    }
+
     private function validateEntry(Request $request): array
     {
         $rules = [
@@ -266,7 +462,9 @@ class PricingLevelController extends Controller
             'details.*.cost_updated' => ['sometimes', 'boolean'],
         ];
         foreach (self::PRICE_FIELDS as $field) {
-            $rules["details.*.{$field}"] = ['required', 'numeric', 'min:0'];
+            $rules["details.*.{$field}"] = $field === 'invoice_print_price'
+                ? ['nullable', 'numeric', 'min:0']
+                : ['required', 'numeric', 'min:0'];
         }
 
         return $request->validate($rules);
@@ -325,6 +523,9 @@ class PricingLevelController extends Controller
                 'product_variant_id' => $variantId ? (int) $variantId : null,
             ];
             foreach (self::PRICE_FIELDS as $field) {
+                if ($field === 'invoice_print_price' && ! array_key_exists($field, $detail)) {
+                    continue;
+                }
                 $row[$field] = (float) $detail[$field];
             }
             $row['cost_updated'] = (bool) ($detail['cost_updated'] ?? false);
@@ -360,7 +561,6 @@ class PricingLevelController extends Controller
                     ->whereNull('deleted_at')
                     ->findOrFail($detail['product_variant_id']);
                 $attributes = [
-                    'invoice_print_price' => $prices['invoice_print_price'],
                     'company_rb_price' => $prices['company_rb_price'],
                     'mrp_price' => $prices['mrp_price'],
                     'cost' => $prices['cost'],
@@ -369,6 +569,9 @@ class PricingLevelController extends Controller
                     'wholesale' => $prices['wholesale_price'],
                     'min_price' => $prices['min_price'],
                 ];
+                if (array_key_exists('invoice_print_price', $prices)) {
+                    $attributes['invoice_print_price'] = $prices['invoice_print_price'];
+                }
             } else {
                 $model = Product::whereNull('deleted_at')->findOrFail($detail['product_id']);
                 $attributes = $prices;

@@ -483,6 +483,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     // ------------------------------------------------------------------\\
 
     Route::get('clients/search', 'ClientController@search');
+    Route::get('clients/export-all', 'ClientController@exportAll');
     Route::resource('clients', 'ClientController');
     Route::post('customers/import', 'ClientController@import');
     Route::get('get_clients_without_paginate', 'ClientController@Get_Clients_Without_Paginate');
@@ -656,6 +657,8 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     // ------------------------------------------------------------------\\
 
     Route::get('pricing-level/options', 'ProductsController@pricingLevelOptions');
+    Route::post('pricing-levels/fix-price', 'PricingLevelController@storeFixPrice');
+    Route::put('pricing-levels/fix-price/{id}', 'PricingLevelController@updateFixPrice');
     Route::apiResource('pricing-levels', 'PricingLevelController');
     Route::get('products/{id}/history', 'ProductHistoryController@index');
     Route::get('products/{id}/stock-check', 'ProductsController@stockCheck');

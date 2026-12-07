@@ -98,11 +98,10 @@
               <th rowspan="2">Category</th>
               <th rowspan="2">Invoice Price (Per Item)</th>
               <th rowspan="2">Further Discounted Price</th>
-              <th colspan="8" class="pricing-group-heading">Pricing Level</th>
+              <th colspan="7" class="pricing-group-heading">Pricing Level</th>
               <th rowspan="2" class="margin-icon-heading"><lucide-icon name="percent" /></th>
             </tr>
             <tr>
-              <th>Fixed Price</th>
               <th>Company RB</th>
               <th>MRP</th>
               <th>Product Cost</th>
@@ -374,7 +373,6 @@ export default {
         { text: "Next 1,000", value: 1000 }
       ],
       priceFields: [
-        "invoice_print_price",
         "company_rb_price",
         "mrp_price",
         "cost",

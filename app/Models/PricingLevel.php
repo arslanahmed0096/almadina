@@ -10,7 +10,7 @@ class PricingLevel extends Model
     use SoftDeletes;
 
     protected $fillable = [
-        'date', 'time', 'brand_id', 'category_id', 'user_id', 'total_products',
+        'entry_type', 'date', 'time', 'brand_id', 'category_id', 'user_id', 'total_products',
     ];
 
     protected $casts = [

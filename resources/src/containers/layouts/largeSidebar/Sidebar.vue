@@ -858,6 +858,15 @@
               <span class="item-name">Create Pricing Level</span>
             </router-link>
           </li>
+          <li
+            class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('pricing_level_edit') || currentUserPermissions.includes('pricing_level_add') || currentUserPermissions.includes('pricing_level_view'))"
+          >
+            <router-link class to="/app/pricing-levels/fix-price">
+              <lucide-icon class="nav-icon" name="tag" />
+              <span class="item-name">Fix Price Level</span>
+            </router-link>
+          </li>
         </ul>
 
         <ul

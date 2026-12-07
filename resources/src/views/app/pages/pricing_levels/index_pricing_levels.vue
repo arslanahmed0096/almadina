@@ -143,7 +143,7 @@
                 <table class="table table-hover pricing-view-table mb-0">
                   <thead>
                     <tr>
-                      <th>Product</th><th>Code</th><th>Invoice Price (Per Item)</th><th>Further Discounted Price</th><th>Fixed Price</th><th>Product Cost</th>
+                      <th>Product</th><th>Code</th><th>Invoice Price (Per Item)</th><th>Further Discounted Price</th><th>Product Cost</th>
                       <th>Regular Price</th><th>Al-Madina Price</th><th>Wholesale</th><th>Minimum</th><th>Further Discounts</th><th>Margins</th>
                     </tr>
                   </thead>
@@ -157,7 +157,6 @@
                           ? row.purchase_price
                           : row.further_discounted_price
                       ) }}</td>
-                      <td>{{ priceDisplay(row.invoice_print_price) }}</td>
                       <td>{{ priceDisplay(row.cost) }}</td>
                       <td>{{ priceDisplay(row.fix_price) }}</td>
                       <td>{{ priceDisplay(row.price) }}</td>
@@ -181,7 +180,7 @@
                         <span v-else class="pricing-no-margin">No margins</span>
                       </td>
                     </tr>
-                    <tr v-if="!viewRows.length"><td colspan="12" class="text-center text-muted py-5">No active product pricing details.</td></tr>
+                    <tr v-if="!viewRows.length"><td colspan="11" class="text-center text-muted py-5">No active product pricing details.</td></tr>
                   </tbody>
                 </table>
               </div>
