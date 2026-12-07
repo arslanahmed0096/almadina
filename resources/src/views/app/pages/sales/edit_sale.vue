@@ -1,5 +1,5 @@
 <template>
-  <div class="main-content">
+  <div :class="['main-content', 'sale-with-customer-sidebar', { 'customer-sidebar-open': customerSidebarVisible }]">
     <breadcumb :page="$t('EditSale')" :folder="$t('ListSales')"/>
     <div v-if="isLoading" class="loading_page spinner spinner-primary mr-3"></div>
 
@@ -43,15 +43,27 @@
                 <b-col lg="4" md="4" sm="12" class="mb-3">
                   <validation-provider name="Customer" :rules="{ required: true}">
                     <b-form-group slot-scope="{ valid, errors }" :label="$t('Customer') + ' ' + '*'">
-                      <v-select
-                        :class="{'is-invalid': !!errors.length}"
-                        :state="errors[0] ? false : (valid ? true : null)"
-                        v-model="sale.client_id"
-                        disabled
-                        :reduce="label => label.value"
-                        :placeholder="$t('Choose_Customer')"
-                        :options="clients.map(clients => ({label: clients.name, value: clients.id}))"
-                      />
+                      <b-input-group class="category-select-group">
+                        <v-select
+                          :class="{'is-invalid': !!errors.length}"
+                          :state="errors[0] ? false : (valid ? true : null)"
+                          v-model="sale.client_id"
+                          disabled
+                          :reduce="label => label.value"
+                          :placeholder="$t('Choose_Customer')"
+                          :options="clients.map(clients => ({label: clients.name, value: clients.id}))"
+                        />
+                        <b-input-group-append v-if="sale.client_id">
+                          <b-button
+                            variant="outline-info"
+                            @click="openCustomerInfoSidebar"
+                            title="View Customer Info"
+                            class="category-add-btn"
+                          >
+                            <lucide-icon name="info" />
+                          </b-button>
+                        </b-input-group-append>
+                      </b-input-group>
                       <b-form-invalid-feedback>{{ errors[0] }}</b-form-invalid-feedback>
                     </b-form-group>
                   </validation-provider>
@@ -599,6 +611,47 @@
                   </validation-provider>
                 </b-col>
 
+                <b-col cols="12" class="mb-3" v-if="requestedCreditAmount > 0">
+                  <b-alert show :variant="!sale.apply_credit_policy ? 'secondary' : (creditPolicy.is_active ? 'info' : 'danger')" class="mb-0">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap">
+                      <div>
+                        <div class="d-flex align-items-center flex-wrap mb-1">
+                          <strong class="mr-3">Credit Limit Policy</strong>
+                          <b-form-checkbox
+                            v-model="sale.apply_credit_policy"
+                            switch
+                            size="lg"
+                            class="mb-0"
+                          >
+                            <span class="small font-weight-bold">
+                              {{ sale.apply_credit_policy ? 'ON' : 'OFF' }}
+                            </span>
+                          </b-form-checkbox>
+                        </div>
+                        <template v-if="sale.apply_credit_policy">
+                          <div v-if="creditPolicy.is_active">
+                            Select the credit period to apply to this invoice.
+                            Credit due date: <strong>{{ creditDueDatePreview }}</strong>.
+                          </div>
+                          <div v-else>Credit transactions are currently disabled by policy.</div>
+                          <small>The global policy is preselected. Your selection is saved permanently on this invoice.</small>
+                        </template>
+                        <div v-else>
+                          Credit Limit Policy is off for this invoice. Allowed credit days will not be applied and previous unpaid balances will not block this sale.
+                        </div>
+                      </div>
+                      <div v-if="sale.apply_credit_policy" class="mt-2" style="min-width: 220px;">
+                        <label class="font-weight-bold mb-1">Allowed Credit Days</label>
+                        <b-form-select
+                          v-model.number="sale.credit_days"
+                          :options="creditDaysOptions"
+                          :disabled="!creditPolicy.is_active"
+                        />
+                      </div>
+                    </div>
+                  </b-alert>
+                </b-col>
+
                 <b-col md="12">
                   <b-form-group :label="$t('Note')">
                     <textarea
@@ -767,14 +820,26 @@
         </b-form>
       </b-modal>
     </validation-observer>
+
+    <CustomerInfoSidebar
+      sidebar-id="edit-sale-customer-info-sidebar"
+      :visible.sync="customerSidebarVisible"
+      :loading="customerInfoLoading"
+      :info="selectedClientInfo"
+      :currency="currentUser && currentUser.currency ? currentUser.currency : ''"
+    />
   </div>
 </template>
 
 <script>
 import { mapActions, mapGetters } from "vuex";
 import NProgress from "nprogress";
+import CustomerInfoSidebar from "./components/CustomerInfoSidebar.vue";
 
 export default {
+  components: {
+    CustomerInfoSidebar
+  },
   metaInfo: {
     title: "Edit Sale"
   },
@@ -789,6 +854,9 @@ export default {
       Submit_Processing_detail:false,
       warehouses: [],
       clients: [],
+      customerSidebarVisible: false,
+      customerInfoLoading: false,
+      selectedClientInfo: null,
       sales_agents: [],
       products: [],
       details: [],
@@ -807,6 +875,7 @@ export default {
       clientIsEligible: false,
       pointsConverted: false,
       point_to_amount_rate: 0,
+      creditPolicy: { allowed_credit_days: 30, is_active: true, allowed_values: [5, 10, 15, 20, 25, 30] },
       sale: {
         id: "",
         date: "",
@@ -816,6 +885,9 @@ export default {
         client_id: "",
         warehouse_id: "",
         sales_agent_id: null,
+        paid_amount: 0,
+        credit_days: 30,
+        apply_credit_policy: true,
         tax_rate: 0,
         TaxNet: 0,
         shipping: 0,
@@ -868,6 +940,24 @@ export default {
 
   computed: {
     ...mapGetters(["currentUserPermissions","currentUser"]),
+
+    requestedCreditAmount() {
+      if (this.sale.statut !== "completed") return 0;
+      return Math.max(0, Number(this.GrandTotal || 0) - Number(this.sale.paid_amount || 0));
+    },
+
+    creditDueDatePreview() {
+      const date = new Date(`${this.sale.date || new Date().toISOString().slice(0, 10)}T12:00:00`);
+      date.setDate(date.getDate() + Number(this.sale.credit_days || this.creditPolicy.allowed_credit_days || 30));
+      return date.toISOString().slice(0, 10);
+    },
+
+    creditDaysOptions() {
+      const values = Array.isArray(this.creditPolicy.allowed_values)
+        ? this.creditPolicy.allowed_values
+        : [5, 10, 15, 20, 25, 30];
+      return values.map(value => ({ value: Number(value), text: `${value} days` }));
+    },
 
     totalItems() {
       return (this.details || []).filter(detail => detail && detail.del !== 1).length;
@@ -1941,6 +2031,8 @@ export default {
             sales_agent_id: this.sale.sales_agent_id || null,
             transaction_type: this.sale.transaction_type,
             statut: this.sale.statut,
+            apply_credit_policy: !!this.sale.apply_credit_policy,
+            credit_days: (this.requestedCreditAmount > 0 && this.sale.apply_credit_policy) ? Number(this.sale.credit_days || this.creditPolicy.allowed_credit_days || 30) : null,
             notes: this.sale.notes,
             tax_rate: this.sale.tax_rate?this.sale.tax_rate:0,
             TaxNet: this.sale.TaxNet?this.sale.TaxNet:0,
@@ -1965,11 +2057,14 @@ export default {
           })
           .catch(error => {
             NProgress.done();
-            const response = error && error.response && error.response.data ? error.response.data : {};
+            const response = error && error.response && error.response.data ? error.response.data : (error || {});
+            const creditErrors = response.errors && response.errors.credit;
             const detailErrors = response.errors && response.errors.details;
-            const message = Array.isArray(detailErrors) && detailErrors.length
-              ? detailErrors[0]
-              : (response.message || this.$t("InvalidData"));
+            const message = Array.isArray(creditErrors) && creditErrors.length
+              ? creditErrors[0]
+              : (Array.isArray(detailErrors) && detailErrors.length
+                  ? detailErrors[0]
+                  : (response.message || this.$t("InvalidData")));
             this.makeToast("danger", message, this.$t("Failed"));
             this.SubmitProcessing = false;
           });
@@ -2045,6 +2140,40 @@ export default {
     },
 
     //--------------------------------------- Get Elements ------------------------------\\
+    openCustomerInfoSidebar() {
+      if (!this.sale.client_id) return;
+      this.customerSidebarVisible = true;
+      if (!this.selectedClientInfo || String(this.selectedClientInfo.customer && this.selectedClientInfo.customer.id) !== String(this.sale.client_id)) {
+        this.loadCustomerInfoSidebar(this.sale.client_id, true);
+      }
+    },
+
+    async loadCustomerInfoSidebar(clientId, openSidebar = true) {
+      if (!clientId) {
+        this.customerSidebarVisible = false;
+        this.selectedClientInfo = null;
+        return;
+      }
+      if (openSidebar) {
+        this.customerSidebarVisible = true;
+      }
+      this.customerInfoLoading = true;
+      try {
+        const response = await axios.get(`/clients/${clientId}/sale-balance`);
+        if (String(this.sale.client_id) === String(clientId)) {
+          this.selectedClientInfo = response.data || null;
+        }
+      } catch (e) {
+        if (String(this.sale.client_id) === String(clientId)) {
+          this.selectedClientInfo = null;
+        }
+      } finally {
+        if (String(this.sale.client_id) === String(clientId)) {
+          this.customerInfoLoading = false;
+        }
+      }
+    },
+
     GetElements() {
       let id = this.$route.params.id;
       axios
@@ -2071,6 +2200,9 @@ export default {
             ...rawSale,
             transaction_type: rawSale.statut === 'ordered' ? 'order' : 'sale',
             discount_Method: normalizedMethod,
+            paid_amount: Number(rawSale.paid_amount || 0),
+            credit_days: rawSale.credit_days ? Number(rawSale.credit_days) : Number(this.creditPolicy.allowed_credit_days || 30),
+            apply_credit_policy: rawSale.apply_credit_policy !== undefined ? !!rawSale.apply_credit_policy : true,
           };
 
           this.details = response.data.details;
@@ -2084,6 +2216,7 @@ export default {
 
           // Fetch current loyalty points for this client to drive the points UI
           if (this.sale.client_id) {
+            this.loadCustomerInfoSidebar(this.sale.client_id, true);
             axios
               .get(`/get_points_client/${this.sale.client_id}`)
               .then(res => {
@@ -2145,6 +2278,16 @@ export default {
   //----------------------------- Created function-------------------
   created() {
     this.GetElements();
+    axios.get("credit-policy/current")
+      .then(response => {
+        if (response && response.data && response.data.policy) {
+          this.creditPolicy = response.data.policy;
+          if (!this.sale.credit_days) {
+            this.$set(this.sale, "credit_days", Number(this.creditPolicy.allowed_credit_days || 30));
+          }
+        }
+      })
+      .catch(() => { /* backend uses safe 30-day default */ });
   }
 };
 </script>

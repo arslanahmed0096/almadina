@@ -2116,12 +2116,21 @@ class ClientController extends BaseController
      */
     public function saleBalance(Request $request, $id, CustomerCreditService $creditService)
     {
-        $this->authorizeForUser($request->user('api'), 'create', Sale::class);
+        $user = $request->user('api');
+        if (! $user || (! $user->can('create', Sale::class) && ! $user->can('update', Sale::class))) {
+            $this->authorizeForUser($user, 'create', Sale::class);
+        }
 
         $client = Client::query()
-            ->select('id', 'opening_balance', 'credit_limit')
+            ->select(
+                'id', 'code', 'name', 'phone', 'email', 'company_name',
+                'city', 'country', 'adresse', 'tax_number',
+                'is_royalty_eligible', 'points', 'opening_balance', 'credit_limit'
+            )
             ->whereNull('deleted_at')
             ->findOrFail($id);
+
+        $today = Carbon::today(config('app.timezone'))->toDateString();
 
         $sales = Sale::query()
             ->whereNull('deleted_at')
@@ -2130,28 +2139,93 @@ class ClientController extends BaseController
             ->whereRaw('(GrandTotal - paid_amount) > 0.009')
             ->orderBy('date')
             ->orderBy('id')
-            ->get(['id', 'Ref', 'date', 'GrandTotal', 'paid_amount', 'statut']);
+            ->get(['id', 'Ref', 'date', 'GrandTotal', 'paid_amount', 'statut', 'payment_statut', 'credit_due_date']);
 
-        $invoices = $sales->map(function (Sale $sale) {
+        $invoices = $sales->map(function (Sale $sale) use ($today) {
+            $due = round(max(0, (float) $sale->GrandTotal - (float) $sale->paid_amount), 2);
+            $dueDate = $sale->credit_due_date ? Carbon::parse($sale->credit_due_date)->toDateString() : null;
             return [
                 'id' => (int) $sale->id,
                 'reference' => (string) $sale->Ref,
-                'outstanding_amount' => round(max(0, (float) $sale->GrandTotal - (float) $sale->paid_amount), 2),
+                'date' => $sale->date ? Carbon::parse($sale->date)->toDateString() : null,
+                'grand_total' => round((float) $sale->GrandTotal, 2),
+                'paid_amount' => round((float) $sale->paid_amount, 2),
+                'outstanding_amount' => $due,
+                'credit_due_date' => $dueDate,
+                'is_overdue' => $due > 0.009 && $dueDate !== null && $dueDate < $today,
             ];
         })->filter(function (array $invoice) {
             return $invoice['outstanding_amount'] > 0.009;
         })->values();
 
+        $recentInvoices = Sale::query()
+            ->whereNull('deleted_at')
+            ->where('client_id', $client->id)
+            ->whereNotIn('statut', ['cancelled', 'canceled', 'voided'])
+            ->orderBy('date', 'desc')
+            ->orderBy('id', 'desc')
+            ->limit(10)
+            ->get(['id', 'Ref', 'date', 'GrandTotal', 'paid_amount', 'statut', 'payment_statut', 'credit_due_date'])
+            ->map(function (Sale $sale) use ($today) {
+                $due = round(max(0, (float) $sale->GrandTotal - (float) $sale->paid_amount), 2);
+                $dueDate = $sale->credit_due_date ? Carbon::parse($sale->credit_due_date)->toDateString() : null;
+                return [
+                    'id' => (int) $sale->id,
+                    'reference' => (string) $sale->Ref,
+                    'date' => $sale->date ? Carbon::parse($sale->date)->toDateString() : null,
+                    'statut' => (string) $sale->statut,
+                    'payment_statut' => (string) $sale->payment_statut,
+                    'grand_total' => round((float) $sale->GrandTotal, 2),
+                    'paid_amount' => round((float) $sale->paid_amount, 2),
+                    'due' => $due,
+                    'credit_due_date' => $dueDate,
+                    'is_overdue' => $due > 0.009 && $dueDate !== null && $dueDate < $today,
+                ];
+            })
+            ->values();
+
+        $returnTotals = DB::table('sale_returns')
+            ->whereNull('deleted_at')
+            ->where('client_id', $client->id)
+            ->selectRaw('COALESCE(SUM(GrandTotal), 0) AS total_amount, COALESCE(SUM(paid_amount), 0) AS total_paid')
+            ->first();
+        $returnDue = round(max(0, (float) ($returnTotals->total_amount ?? 0) - (float) ($returnTotals->total_paid ?? 0)), 2);
+
         $openingBalance = round(max(0, (float) ($client->opening_balance ?? 0)), 2);
         $invoiceBalance = round((float) $invoices->sum('outstanding_amount'), 2);
+        $previousBalance = round($openingBalance + $invoiceBalance, 2);
+        $netBalance = round($previousBalance - $returnDue, 2);
+
+        $creditInfo = $creditService->availableCredit($client);
+        $overdueInvoices = $creditService->overdueInvoices($client);
 
         return response()->json([
-            'credit_limit' => round((float) ($client->credit_limit ?? 0), 2),
+            'customer' => [
+                'id' => (int) $client->id,
+                'code' => $client->code,
+                'name' => (string) ($client->name ?? ''),
+                'phone' => (string) ($client->display_phone ?: ($client->phone ?? '')),
+                'email' => (string) ($client->email ?? ''),
+                'company_name' => (string) ($client->company_name ?? ''),
+                'city' => (string) ($client->city ?? ''),
+                'country' => (string) ($client->country ?? ''),
+                'adresse' => (string) ($client->adresse ?? ''),
+                'tax_number' => (string) ($client->tax_number ?? ''),
+                'points' => round((float) ($client->points ?? 0), 2),
+                'is_royalty_eligible' => (bool) $client->is_royalty_eligible,
+            ],
+            'credit_limit' => $creditInfo['credit_limit'],
+            'available_credit' => $creditInfo['available_credit'],
             'opening_balance' => $openingBalance,
             'invoice_balance' => $invoiceBalance,
-            'previous_balance' => round($openingBalance + $invoiceBalance, 2),
-            'credit_balance' => $creditService->creditUsage($client),
+            'previous_balance' => $previousBalance,
+            'return_due' => $returnDue,
+            'net_balance' => $netBalance,
+            'credit_balance' => $creditInfo['current_usage'],
+            'overdue_count' => $overdueInvoices->count(),
+            'overdue_amount' => round((float) $overdueInvoices->sum('outstanding_amount'), 2),
             'invoices' => $invoices,
+            'recent_invoices' => $recentInvoices,
         ]);
     }
 

@@ -331,6 +331,7 @@ class SalesController extends BaseController
             'warehouse_id' => 'required',
             'transaction_type' => 'nullable|in:sale,order',
             'credit_days' => 'nullable|integer|in:5,10,15,20,25,30',
+            'apply_credit_policy' => 'nullable|boolean',
             'GrandTotal' => 'required|numeric|min:0',
             'amount' => 'nullable|numeric|min:0',
             'payment.status' => 'required|in:pending,paid,partial',
@@ -557,10 +558,16 @@ class SalesController extends BaseController
             $requestedCredit = $transactionType === 'sale'
                 ? max(0, round($grandTotal - $currentSalePayment - $exchangeCredit, 2))
                 : 0.0;
-            $creditResult = $creditService->assertEligible($clientForCredit, $requestedCredit);
-            $appliedCreditDays = $request->filled('credit_days')
-                ? (int) $request->credit_days
-                : (int) $creditResult['allowed_credit_days'];
+            $applyCreditPolicy = $request->has('apply_credit_policy')
+                ? $request->boolean('apply_credit_policy')
+                : true;
+            $appliedCreditDays = null;
+            if ($applyCreditPolicy) {
+                $creditResult = $creditService->assertEligible($clientForCredit, $requestedCredit);
+                $appliedCreditDays = $request->filled('credit_days')
+                    ? (int) $request->credit_days
+                    : (int) $creditResult['allowed_credit_days'];
+            }
             $order = new Sale;
 
             $order->is_pos = 0;
@@ -583,7 +590,7 @@ class SalesController extends BaseController
             $order->notes = $request->notes;
             $order->user_id = Auth::user()->id;
             $order->sales_agent_id = $request->sales_agent_id ?? null;
-            if ($requestedCredit > 0) {
+            if ($applyCreditPolicy && $requestedCredit > 0 && $appliedCreditDays !== null) {
                 $order->credit_days = $appliedCreditDays;
                 $order->credit_due_date = Carbon::parse($request->date ?: now())
                     ->addDays($appliedCreditDays)->toDateString();
@@ -856,6 +863,8 @@ class SalesController extends BaseController
             'client_id' => 'required',
             'transaction_type' => 'nullable|in:sale,order',
             'statut' => 'required|in:completed,pending,ordered',
+            'credit_days' => 'nullable|integer|in:5,10,15,20,25,30',
+            'apply_credit_policy' => 'nullable|boolean',
         ]);
 
         // The database represents an order with the existing `ordered` sale
@@ -876,11 +885,26 @@ class SalesController extends BaseController
             $requestedCredit = $request->statut === 'completed'
                 ? max(0, round((float) $request->GrandTotal - (float) $current_Sale->paid_amount, 2))
                 : 0.0;
-            $creditResult = $creditService->assertEligible($newClient, $requestedCredit, $current_Sale);
-            if ($requestedCredit > 0 && ! $current_Sale->credit_due_date) {
-                $current_Sale->credit_days = $creditResult['allowed_credit_days'];
-                $current_Sale->credit_due_date = Carbon::parse($request->date ?: now())
-                    ->addDays($creditResult['allowed_credit_days'])->toDateString();
+            $applyCreditPolicy = $request->has('apply_credit_policy')
+                ? $request->boolean('apply_credit_policy')
+                : true;
+            if ($applyCreditPolicy) {
+                $creditResult = $creditService->assertEligible($newClient, $requestedCredit, $current_Sale);
+                if ($requestedCredit > 0) {
+                    if ($request->filled('credit_days')) {
+                        $appliedCreditDays = (int) $request->credit_days;
+                        $current_Sale->credit_days = $appliedCreditDays;
+                        $current_Sale->credit_due_date = Carbon::parse($request->date ?: now())
+                            ->addDays($appliedCreditDays)->toDateString();
+                    } elseif (! $current_Sale->credit_due_date) {
+                        $current_Sale->credit_days = $creditResult['allowed_credit_days'];
+                        $current_Sale->credit_due_date = Carbon::parse($request->date ?: now())
+                            ->addDays($creditResult['allowed_credit_days'])->toDateString();
+                    }
+                }
+            } else {
+                $current_Sale->credit_days = null;
+                $current_Sale->credit_due_date = null;
             }
 
              /**
@@ -3271,6 +3295,18 @@ class SalesController extends BaseController
             $sale['shipping'] = $Sale_data->shipping;
             $sale['statut'] = $Sale_data->statut;
             $sale['notes'] = $Sale_data->notes;
+            $sale['paid_amount'] = (float) ($Sale_data->paid_amount ?? 0);
+            $sale['credit_days'] = $Sale_data->credit_days !== null ? (int) $Sale_data->credit_days : null;
+            $sale['credit_due_date'] = $Sale_data->credit_due_date
+                ? Carbon::parse($Sale_data->credit_due_date)->toDateString()
+                : null;
+            $hasUnpaidCompletedBalance = $Sale_data->statut === 'completed'
+                && ((float) $Sale_data->GrandTotal - (float) ($Sale_data->paid_amount ?? 0)) > 0.009;
+            $sale['apply_credit_policy'] = ! (
+                $hasUnpaidCompletedBalance
+                && $Sale_data->credit_days === null
+                && $Sale_data->credit_due_date === null
+            );
 
             // Preload existing batch pivots for this sale's details so the edit UI can
             // render the same selector the create-sale page uses (optional override).

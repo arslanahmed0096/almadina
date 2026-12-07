@@ -1,5 +1,5 @@
 <template>
-  <div class="main-content">
+  <div :class="['main-content', 'sale-with-customer-sidebar', { 'customer-sidebar-open': customerSidebarVisible }]">
     <breadcumb :page="$t('AddSale')" :folder="$t('ListSales')"/>
     <div v-if="isLoading" class="loading_page spinner spinner-primary mr-3"></div>
 
@@ -80,6 +80,16 @@
                             class="category-add-btn"
                           >
                             <lucide-icon :name="selectedClientId ? 'pencil' : 'plus'" />
+                          </b-button>
+                        </b-input-group-append>
+                        <b-input-group-append v-if="selectedClientId">
+                          <b-button
+                            variant="outline-info"
+                            @click="customerSidebarVisible = true"
+                            title="View Customer Info"
+                            class="category-add-btn"
+                          >
+                            <lucide-icon name="info" />
                           </b-button>
                         </b-input-group-append>
                       </b-input-group>
@@ -770,18 +780,35 @@
                 </b-col>
 
                 <b-col cols="12" class="mb-3" v-if="requestedCreditAmount > 0">
-                  <b-alert show :variant="creditPolicy.is_active ? 'info' : 'danger'" class="mb-0">
+                  <b-alert show :variant="!sale.apply_credit_policy ? 'secondary' : (creditPolicy.is_active ? 'info' : 'danger')" class="mb-0">
                     <div class="d-flex align-items-center justify-content-between flex-wrap">
                       <div>
-                        <strong>Credit Limit Policy</strong>
-                        <div v-if="creditPolicy.is_active">
-                          Select the credit period to apply to this invoice.
-                          Credit due date: <strong>{{ creditDueDatePreview }}</strong>.
+                        <div class="d-flex align-items-center flex-wrap mb-1">
+                          <strong class="mr-3">Credit Limit Policy</strong>
+                          <b-form-checkbox
+                            v-model="sale.apply_credit_policy"
+                            switch
+                            size="lg"
+                            class="mb-0"
+                          >
+                            <span class="small font-weight-bold">
+                              {{ sale.apply_credit_policy ? 'ON' : 'OFF' }}
+                            </span>
+                          </b-form-checkbox>
                         </div>
-                        <div v-else>Credit transactions are currently disabled by policy.</div>
-                        <small>The global policy is preselected. Your selection is saved permanently on this invoice.</small>
+                        <template v-if="sale.apply_credit_policy">
+                          <div v-if="creditPolicy.is_active">
+                            Select the credit period to apply to this invoice.
+                            Credit due date: <strong>{{ creditDueDatePreview }}</strong>.
+                          </div>
+                          <div v-else>Credit transactions are currently disabled by policy.</div>
+                          <small>The global policy is preselected. Your selection is saved permanently on this invoice.</small>
+                        </template>
+                        <div v-else>
+                          Credit Limit Policy is off for this invoice. Allowed credit days will not be applied and previous unpaid balances will not block this sale.
+                        </div>
                       </div>
-                      <div class="mt-2" style="min-width: 220px;">
+                      <div v-if="sale.apply_credit_policy" class="mt-2" style="min-width: 220px;">
                         <label class="font-weight-bold mb-1">Allowed Credit Days</label>
                         <b-form-select
                           v-model.number="sale.credit_days"
@@ -1201,6 +1228,14 @@
         </b-form>
       </b-modal>
     </validation-observer>
+
+    <CustomerInfoSidebar
+      sidebar-id="create-sale-customer-info-sidebar"
+      :visible.sync="customerSidebarVisible"
+      :loading="selectedClientCreditLoading"
+      :info="selectedClientInfo"
+      :currency="currentUser && currentUser.currency ? currentUser.currency : ''"
+    />
   </div>
 </template>
 
@@ -1208,8 +1243,12 @@
 <script>
 import { mapActions, mapGetters } from "vuex";
 import NProgress from "nprogress";
+import CustomerInfoSidebar from "./components/CustomerInfoSidebar.vue";
 
 export default {
+  components: {
+    CustomerInfoSidebar
+  },
   metaInfo: {
     title: "Create Sale"
   },
@@ -1228,6 +1267,8 @@ export default {
       warehouses: [],
       clients: [],
       selectedClientId: "",
+      customerSidebarVisible: false,
+      selectedClientInfo: null,
       customersLoading: false,
       customersSearchTimer: null,
       customerModalMode: "create",
@@ -1302,6 +1343,7 @@ export default {
         sales_agent_id: null,
         transaction_type: "order",
         credit_days: 30,
+        apply_credit_policy: true,
         tax_rate: 0,
         TaxNet: 0,
         shipping: 0,
@@ -1883,6 +1925,8 @@ export default {
       this.selectedClientOpeningBalance = 0;
       this.selectedClientInvoiceBalance = 0;
       this.selectedClientOutstandingSales = [];
+      this.selectedClientInfo = null;
+      this.customerSidebarVisible = !!selectedClientId;
       this.selectedClientCreditLoading = !!selectedClientId;
       this.payment.payment_method_id = 2;
       this.savedPaymentMethods= [];
@@ -1934,6 +1978,7 @@ export default {
             this.selectedClientOpeningBalance = parseFloat(balanceData.opening_balance || 0);
             this.selectedClientInvoiceBalance = parseFloat(balanceData.invoice_balance || 0);
             this.selectedClientOutstandingSales = Array.isArray(balanceData.invoices) ? balanceData.invoices : [];
+            this.selectedClientInfo = balanceData;
             this.payment.received_amount = this.formatNumber(this.customerGrandTotal, 2);
             if (this.payment.status === 'paid') {
               this.payment.amount = this.formatNumber(this.customerGrandTotal, 2);
@@ -1948,6 +1993,7 @@ export default {
             this.selectedClientOpeningBalance = 0;
             this.selectedClientInvoiceBalance = 0;
             this.selectedClientOutstandingSales = [];
+            this.selectedClientInfo = null;
           }
         } finally {
           if (String(this.selectedClientId) === String(selectedClientId)) {
@@ -3561,7 +3607,8 @@ export default {
               warehouse_id: this.sale.warehouse_id,
               sales_agent_id: this.sale.sales_agent_id || null,
               transaction_type: this.sale.transaction_type,
-              credit_days: this.requestedCreditAmount > 0 ? Number(this.sale.credit_days) : null,
+              credit_days: (this.requestedCreditAmount > 0 && this.sale.apply_credit_policy) ? Number(this.sale.credit_days) : null,
+              apply_credit_policy: !!this.sale.apply_credit_policy,
               statut: this.sale.statut,
               notes: this.sale.notes,
               tax_rate: this.sale.tax_rate?this.sale.tax_rate:0,
