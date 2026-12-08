@@ -856,7 +856,10 @@ class SalesController extends BaseController
 
     public function update(Request $request, $id, CustomerCreditService $creditService)
     {
-        $this->authorizeForUser($request->user('api'), 'update', Sale::class);
+        $userForAuth = $request->user('api');
+        if (! $userForAuth || (! $userForAuth->can('update', Sale::class) && ! $userForAuth->can('updateOrder', Sale::class))) {
+            $this->authorizeForUser($userForAuth, 'update', Sale::class);
+        }
 
         request()->validate([
             'warehouse_id' => 'required',
@@ -881,6 +884,10 @@ class SalesController extends BaseController
             // Backward compatibility: If record_view is null, fall back to role permission check
             $view_records = $user->hasRecordView();
             $current_Sale = Sale::whereKey($id)->lockForUpdate()->firstOrFail();
+            $this->authorizeSaleEdit($request, $current_Sale);
+            if (! $request->user('api')->can('update', Sale::class) && $request->input('statut') !== 'ordered') {
+                $request->merge(['statut' => 'ordered']);
+            }
             $newClient = Client::whereKey($request->client_id)->lockForUpdate()->firstOrFail();
             $requestedCredit = $request->statut === 'completed'
                 ? max(0, round((float) $request->GrandTotal - (float) $current_Sale->paid_amount, 2))
@@ -3217,12 +3224,39 @@ class SalesController extends BaseController
 
     // ------------- Show Form Edit Sale -----------\\
 
+    private function isUnshippedOrderSale(Sale $sale): bool
+    {
+        if ($sale->statut !== 'ordered') {
+            return false;
+        }
+
+        $shippingStatus = strtolower(trim((string) ($sale->shipping_status ?? '')));
+        if (in_array($shippingStatus, ['packed', 'shipped', 'delivered'], true)) {
+            return false;
+        }
+
+        return ! app(SaleReturnEligibilityService::class)->hasDeliveredItems($sale);
+    }
+
+    private function authorizeSaleEdit(Request $request, Sale $sale): void
+    {
+        $user = $request->user('api');
+        if ($user && $user->can('update', Sale::class)) {
+            return;
+        }
+
+        if ($user && $user->can('updateOrder', Sale::class) && $this->isUnshippedOrderSale($sale)) {
+            return;
+        }
+
+        $this->authorizeForUser($user, 'update', Sale::class);
+    }
+
     public function edit(Request $request, $id)
     {
         if (SaleReturn::where('sale_id', $id)->where('deleted_at', '=', null)->exists()) {
             return response()->json(['success' => false, 'Return exist for the Transaction' => false], 403);
         } else {
-            $this->authorizeForUser($request->user('api'), 'update', Sale::class);
             $user = Auth::user();
             // New way: Check user's record_view field (user-level boolean)
             // Backward compatibility: If record_view is null, fall back to role permission check
@@ -3230,6 +3264,7 @@ class SalesController extends BaseController
             $Sale_data = Sale::with('details.product.unitSale')
                 ->where('deleted_at', '=', null)
                 ->findOrFail($id);
+            $this->authorizeSaleEdit($request, $Sale_data);
 
             /**
              * Warehouses restriction

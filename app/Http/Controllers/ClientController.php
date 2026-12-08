@@ -2117,7 +2117,7 @@ class ClientController extends BaseController
     public function saleBalance(Request $request, $id, CustomerCreditService $creditService)
     {
         $user = $request->user('api');
-        if (! $user || (! $user->can('create', Sale::class) && ! $user->can('update', Sale::class))) {
+        if (! $user || (! $user->can('create', Sale::class) && ! $user->can('update', Sale::class) && ! $user->can('updateOrder', Sale::class))) {
             $this->authorizeForUser($user, 'create', Sale::class);
         }
 

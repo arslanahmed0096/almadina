@@ -32,13 +32,13 @@
             <!-- Primary Actions Group -->
             <div class="button-group primary-actions">
               <router-link
-                v-if="currentUserPermissions && currentUserPermissions.includes('Sales_edit') && sale.sale_has_return == 'no'"
+                v-if="canEditSale"
                 title="Edit"
                 class="action-btn btn-edit"
                 :to="{ name:'edit_sale', params: { id: $route.params.id } }"
               >
                 <lucide-icon name="pencil" />
-                <span>{{$t('EditSale')}}</span>
+                <span>{{ currentUserPermissions && currentUserPermissions.includes('Sales_edit') ? $t('EditSale') : 'Edit Order Sale' }}</span>
               </router-link>
 
               <button
@@ -454,6 +454,16 @@ import Util from "../../../../utils/index";
 export default {
   computed: {
     ...mapGetters(["currentUserPermissions", "currentUser"]),
+
+    canEditSale() {
+      if (!this.sale || this.sale.sale_has_return !== "no") return false;
+      if (!Array.isArray(this.currentUserPermissions)) return false;
+      if (this.currentUserPermissions.includes("Sales_edit")) return true;
+      if (!this.currentUserPermissions.includes("Sales_edit_order")) return false;
+      const shipStatus = String(this.sale.shipping_status || "").toLowerCase().trim();
+      const isShipped = ["packed", "shipped", "delivered"].includes(shipStatus) || !!this.sale.has_delivered_items;
+      return this.sale.statut === "ordered" && !isShipped;
+    },
 
     totalQuantity() {
       const details = Array.isArray(this.details) ? this.details : [];

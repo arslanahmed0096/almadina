@@ -1240,6 +1240,19 @@
                                 <span class="checkmark"></span>
                               </label>
                             </b-col>
+                            <!--Sales Edit Order -->
+                            <b-col md="6">
+                              <label class="checkbox checkbox-outline-primary">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  v-model="permissions"
+                                  value="Sales_edit_order"
+                                >
+                                <span>Edit Order Sale</span>
+                                <span class="checkmark"></span>
+                              </label>
+                            </b-col>
                             <!--Sales Delete -->
                             <b-col md="6">
                               <label class="checkbox checkbox-outline-primary">

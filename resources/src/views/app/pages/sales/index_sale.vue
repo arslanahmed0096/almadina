@@ -89,11 +89,11 @@
 
                  <b-dropdown-item 
                   title="Edit"
-                  v-if="currentUserPermissions.includes('Sales_edit') && props.row.sale_has_return == 'no'"
+                  v-if="canEditSale(props.row)"
                   :to="'/app/sales/edit/'+props.row.id"
                 >
                   <lucide-icon class="nav-icon font-weight-bold mr-2" name="pen" />
-                  {{$t('EditSale')}}
+                  {{ currentUserPermissions.includes('Sales_edit') ? $t('EditSale') : 'Edit Order Sale' }}
                 </b-dropdown-item>
 
                 <b-dropdown-item
@@ -2342,6 +2342,16 @@ export default {
     }
   },
   methods: {
+
+    canEditSale(sale) {
+      if (!sale || sale.sale_has_return !== "no") return false;
+      if (!Array.isArray(this.currentUserPermissions)) return false;
+      if (this.currentUserPermissions.includes("Sales_edit")) return true;
+      if (!this.currentUserPermissions.includes("Sales_edit_order")) return false;
+      const shipStatus = String(sale.shipping_status || "").toLowerCase().trim();
+      const isShipped = ["packed", "shipped", "delivered"].includes(shipStatus) || !!sale.has_delivered_items;
+      return sale.statut === "ordered" && !isShipped;
+    },
 
     canAddPayment(sale) {
       if (!sale) return false;

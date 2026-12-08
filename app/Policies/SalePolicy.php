@@ -55,7 +55,14 @@ class SalePolicy
     {
         $permission = Permission::where('name', 'Sales_edit')->first();
 
-        return $user->hasRole($permission->roles);
+        return $permission ? $user->hasRole($permission->roles) : false;
+    }
+
+    public function updateOrder(User $user)
+    {
+        $permission = Permission::where('name', 'Sales_edit_order')->first();
+
+        return $permission ? $user->hasRole($permission->roles) : false;
     }
 
     /**
