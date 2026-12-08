@@ -141,7 +141,7 @@
                       <v-select
                         :class="{'is-invalid': !!errors.length}"
                         :state="errors[0] ? false : (valid ? true : null)"
-                        :disabled="!!exchange || details.length > 0"
+                        :disabled="details.length > 0"
                         v-model="sale.transaction_type"
                         :reduce="option => option.value"
                         :options="[
@@ -586,6 +586,18 @@
                           >{{currentUser.currency}} {{GrandTotal.toFixed(2)}}</span>
                         </td>
                       </tr>
+                      <tr v-if="exchange">
+                        <td>
+                          <span class="font-weight-bold text-success">
+                            Exchange Credit ({{ exchange.sale_return_ref }})
+                          </span>
+                        </td>
+                        <td>
+                          <span class="font-weight-bold text-success">
+                            - {{ currentUser.currency }} {{ formatNumber(exchange.credit, 2) }}
+                          </span>
+                        </td>
+                      </tr>
                       <tr v-if="selectedClientId" class="customer-grand-total-row">
                         <td>
                           <span class="font-weight-bold">Grand Total</span>
@@ -597,6 +609,17 @@
                           </span>
                           <span v-else class="font-weight-bold">
                             {{ currentUser.currency }} {{ formatNumber(customerGrandTotal, 2) }}
+                          </span>
+                        </td>
+                      </tr>
+                      <tr v-if="exchange && exchangeDifference < 0" class="table-warning">
+                        <td>
+                          <span class="font-weight-bold text-dark">Remaining Balance to Return</span>
+                          <small class="d-block text-muted">Refundable to customer after saving this exchange</small>
+                        </td>
+                        <td>
+                          <span class="font-weight-bold text-danger">
+                            {{ currentUser.currency }} {{ formatNumber(Math.abs(exchangeDifference), 2) }}
                           </span>
                         </td>
                       </tr>
@@ -764,7 +787,7 @@
                 </b-col>
 
                 <!-- Payment status / optional order deposit -->
-                <b-col lg="3" md="6" sm="12" class="mb-3" v-if="canRecordInitialPayment">
+                <b-col lg="3" md="6" sm="12" class="mb-3" v-if="canRecordInitialPayment && !exchangeCoveredByCredit">
                   <validation-provider name="PaymentStatus">
                     <b-form-group :label="sale.transaction_type === 'order' ? 'Advance Payment' : $t('PaymentStatus')">
                       <v-select
@@ -818,6 +841,118 @@
                       </div>
                     </div>
                   </b-alert>
+                </b-col>
+
+                <!-- Exchange Settlement Card (when returned item credit exceeds/covers the new product price) -->
+                <b-col cols="12" class="mb-3" v-if="exchange && exchangeCoveredByCredit">
+                  <div class="border rounded p-3" style="background: #f8f9fc; border-color: #e2e8f0 !important; color: #1f2937;">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap mb-3 pb-2 border-bottom">
+                      <div>
+                        <strong class="text-dark">Exchange Balance Settlement</strong>
+                        <div class="small text-muted">
+                          Replacement product is covered by return {{ exchange.sale_return_ref }} credit.
+                        </div>
+                      </div>
+                      <span class="badge badge-success px-2 py-1">Sale Covered by Exchange Credit</span>
+                    </div>
+
+                    <b-row class="mb-3">
+                      <b-col lg="4" md="4" sm="12" class="mb-2">
+                        <b-form-group label="Current Product Price" class="mb-0">
+                          <b-form-input :value="formatNumber(GrandTotal, 2)" readonly />
+                        </b-form-group>
+                      </b-col>
+                      <b-col lg="4" md="4" sm="12" class="mb-2">
+                        <b-form-group label="Exchange Credit Available" class="mb-0">
+                          <b-form-input :value="formatNumber(exchange.credit, 2)" readonly />
+                        </b-form-group>
+                      </b-col>
+                      <b-col lg="4" md="4" sm="12" class="mb-2">
+                        <b-form-group label="Remaining Balance to Customer" class="mb-0">
+                          <b-form-input
+                            :value="formatNumber(exchangeRemainingToReturn, 2)"
+                            class="font-weight-bold text-danger"
+                            readonly
+                          />
+                        </b-form-group>
+                      </b-col>
+                    </b-row>
+
+                    <template v-if="exchangeRemainingToReturn > 0.009">
+                      <b-form-group label="What would you like to do with the remaining balance?" class="mb-3">
+                        <b-form-radio-group
+                          v-model="exchangeSettlement.mode"
+                          :options="[
+                            { text: 'Return Remaining Balance to Customer Now (Refund)', value: 'refund' },
+                            { text: 'Add Remaining Balance to Customer Credit Balance', value: 'credit_balance' }
+                          ]"
+                          stacked
+                        />
+                      </b-form-group>
+
+                      <b-row v-if="exchangeSettlement.mode === 'refund'">
+                        <b-col lg="4" md="6" sm="12" class="mb-2">
+                          <validation-provider
+                            name="Refund Amount"
+                            :rules="{ required: true, min_value: 0.01, max_value: exchangeRemainingToReturn }"
+                            v-slot="validationContext"
+                          >
+                            <b-form-group label="Refund Amount *" class="mb-0">
+                              <b-form-input
+                                type="number"
+                                min="0.01"
+                                :max="exchangeRemainingToReturn"
+                                step="0.01"
+                                v-model.number="exchangeSettlement.refund_amount"
+                                :state="getValidationState(validationContext)"
+                              />
+                              <b-form-invalid-feedback>{{ validationContext.errors[0] }}</b-form-invalid-feedback>
+                              <small v-if="exchangeCreditLeftAfterRefund > 0.009" class="text-muted">
+                                Remaining {{ currentUser.currency }} {{ formatNumber(exchangeCreditLeftAfterRefund, 2) }} will stay in customer credit balance.
+                              </small>
+                            </b-form-group>
+                          </validation-provider>
+                        </b-col>
+
+                        <b-col lg="4" md="6" sm="12" class="mb-2">
+                          <validation-provider name="Refund Payment Method" :rules="{ required: true }">
+                            <b-form-group slot-scope="{ valid, errors }" label="Refund Payment Method *" class="mb-0">
+                              <v-select
+                                :class="{ 'is-invalid': !!errors.length }"
+                                :state="errors[0] ? false : (valid ? true : null)"
+                                :reduce="m => m.value"
+                                v-model="exchangeSettlement.payment_method_id"
+                                :placeholder="$t('PleaseSelect')"
+                                :options="availableInitialPaymentMethods.map(m => ({ label: m.name, value: m.id }))"
+                              />
+                              <b-form-invalid-feedback>{{ errors[0] }}</b-form-invalid-feedback>
+                            </b-form-group>
+                          </validation-provider>
+                        </b-col>
+
+                        <b-col lg="4" md="6" sm="12" class="mb-2" v-if="exchangeRefundAccountType">
+                          <validation-provider name="Refund Account" :rules="{ required: true }">
+                            <b-form-group slot-scope="{ valid, errors }" :label="exchangeRefundAccountLabel + ' *'" class="mb-0">
+                              <v-select
+                                :class="{ 'is-invalid': !!errors.length }"
+                                :state="errors[0] ? false : (valid ? true : null)"
+                                :reduce="a => a.value"
+                                v-model="exchangeSettlement.account_id"
+                                :placeholder="$t('Choose_Account')"
+                                :options="exchangeRefundAccountOptions"
+                              />
+                              <b-form-invalid-feedback>{{ errors[0] }}</b-form-invalid-feedback>
+                            </b-form-group>
+                          </validation-provider>
+                        </b-col>
+                      </b-row>
+
+                      <div v-else class="alert alert-info mb-0 py-2 px-3 small">
+                        <strong>{{ currentUser.currency }} {{ formatNumber(exchangeRemainingToReturn, 2) }}</strong>
+                        will be kept in the customer's credit balance (Return Due) and can be adjusted against future sales or refunded later.
+                      </div>
+                    </template>
+                  </div>
                 </b-col>
 
                 <div class="w-100"></div>
@@ -1316,6 +1451,12 @@ export default {
       },
       sales: [],
       exchange: null,
+      exchangeSettlement: {
+        mode: "refund",
+        refund_amount: 0,
+        payment_method_id: 2,
+        account_id: "",
+      },
       payment_methods:[],
       payment: {
         status: "pending",
@@ -1419,6 +1560,46 @@ export default {
       return Number((Number(this.GrandTotal || 0) - Number(this.exchange.credit || 0)).toFixed(2));
     },
 
+    exchangeRemainingToReturn() {
+      if (!this.exchange) return 0;
+      return Number(Math.max(0, Number(this.exchange.credit || 0) - Number(this.GrandTotal || 0)).toFixed(2));
+    },
+
+    exchangeCoveredByCredit() {
+      return !!this.exchange && Number(this.customerGrandTotal || 0) <= 0.009;
+    },
+
+    exchangeCreditLeftAfterRefund() {
+      if (this.exchangeSettlement.mode !== "refund") {
+        return this.exchangeRemainingToReturn;
+      }
+      return Number(Math.max(0, this.exchangeRemainingToReturn - Number(this.exchangeSettlement.refund_amount || 0)).toFixed(2));
+    },
+
+    selectedExchangeRefundMethod() {
+      return this.payment_methods.find(m => String(m.id) === String(this.exchangeSettlement.payment_method_id)) || null;
+    },
+
+    exchangeRefundAccountType() {
+      const name = this.selectedExchangeRefundMethod ? String(this.selectedExchangeRefundMethod.name || "").toLowerCase() : "";
+      if (name.includes("easypaisa") || name.includes("easy paisa")) return "easypaisa";
+      if (this.selectedExchangeRefundMethod && (Number(this.selectedExchangeRefundMethod.id) === 6 || name.includes("bank"))) return "bank";
+      return null;
+    },
+
+    exchangeRefundAccountLabel() {
+      return this.exchangeRefundAccountType === "easypaisa" ? "Easypaisa Account / Number" : "Bank Account";
+    },
+
+    exchangeRefundAccountOptions() {
+      return this.accounts
+        .filter(account => (account.account_type || "bank") === this.exchangeRefundAccountType)
+        .map(account => ({
+          label: `${account.account_name}${account.account_num ? ` (${account.account_num})` : ""}`,
+          value: account.id,
+        }));
+    },
+
     totalItems() {
       return (this.details || []).filter(detail => detail && detail.del !== 1).length;
     },
@@ -1512,7 +1693,7 @@ export default {
     },
 
     showInitialPaymentFields() {
-      return this.canRecordInitialPayment && this.payment.status !== 'pending';
+      return this.canRecordInitialPayment && !this.exchangeCoveredByCredit && this.payment.status !== 'pending';
     },
 
     initialPaymentStatusOptions() {
@@ -1707,6 +1888,19 @@ export default {
   },
 
   watch: {
+    exchangeRemainingToReturn(val) {
+      if (this.exchange && Number(val) > 0) {
+        this.exchangeSettlement.refund_amount = Number(val);
+      } else {
+        this.exchangeSettlement.refund_amount = 0;
+      }
+    },
+    exchangeCoveredByCredit(isCovered) {
+      if (isCovered) {
+        this.payment.status = "pending";
+        this.payment.amount = 0;
+      }
+    },
     GrandTotal(val) {
       if (Number(val) < 0) {
         this.payment.status = 'pending';
@@ -3625,6 +3819,16 @@ export default {
               discount_from_points: this.discount_from_points,
               used_points: this.used_points,
               exchange_id: this.exchange ? this.exchange.id : null,
+              exchange_settlement_mode: (this.exchange && this.exchangeRemainingToReturn > 0.009) ? this.exchangeSettlement.mode : null,
+              exchange_refund_amount: (this.exchange && this.exchangeRemainingToReturn > 0.009 && this.exchangeSettlement.mode === 'refund')
+                ? Number(this.exchangeSettlement.refund_amount || 0)
+                : null,
+              exchange_refund_payment_method_id: (this.exchange && this.exchangeRemainingToReturn > 0.009 && this.exchangeSettlement.mode === 'refund')
+                ? this.exchangeSettlement.payment_method_id
+                : null,
+              exchange_refund_account_id: (this.exchange && this.exchangeRemainingToReturn > 0.009 && this.exchangeSettlement.mode === 'refund' && this.exchangeRefundAccountType)
+                ? this.exchangeSettlement.account_id
+                : null,
             })
             .then(response => {
               this.makeToast(

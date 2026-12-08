@@ -384,6 +384,7 @@ export default {
       },
       total: 0,
       GrandTotal: 0,
+      discountManuallyEdited: false,
     };
   },
 
@@ -558,8 +559,19 @@ export default {
         this.total = parseFloat(this.total + this.details[i].subtotal);
       }
 
+      if (!this.discountManuallyEdited) {
+        const saleOrderDiscount = Number(this.sale_return.sale_order_discount || 0);
+        const saleItemsGross = Number(this.sale_return.sale_items_gross || 0);
+        if (saleOrderDiscount > 0 && saleItemsGross > 0 && this.total > 0) {
+          const ratio = Math.min(1, this.total / saleItemsGross);
+          this.sale_return.discount = parseFloat((saleOrderDiscount * ratio).toFixed(2));
+        } else {
+          this.sale_return.discount = 0;
+        }
+      }
+
       const total_without_discount = parseFloat(
-        this.total - this.sale_return.discount
+        Math.max(0, this.total - Number(this.sale_return.discount || 0))
       );
       this.sale_return.TaxNet = parseFloat(
         (total_without_discount * this.sale_return.tax_rate) / 100
@@ -589,6 +601,7 @@ export default {
     //---------- keyup Discount
 
     keyup_Discount() {
+      this.discountManuallyEdited = true;
       if (isNaN(this.sale_return.discount)) {
         this.sale_return.discount = 0;
       } else if(this.sale_return.discount == ''){

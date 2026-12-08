@@ -813,6 +813,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     // -------------------------------  Sales --------------------------\\
     // ------------------------------------------------------------------\\
 
+    Route::get('sales/{id}/change-log', 'SalesController@changeLog');
     Route::resource('sales', 'SalesController');
     Route::get('get_import_sales', 'SalesController@get_import_sales');
     Route::post('store_import_sales', 'SalesController@store_import_sales');

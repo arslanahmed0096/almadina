@@ -1172,9 +1172,20 @@ class SalesReturnController extends BaseController
         $Return_detail['warehouse_id'] = $SaleReturn->warehouse_id;
         $Return_detail['sale_id'] = $SaleReturn->id;
         $Return_detail['sale_ref'] = $SaleReturn->Ref;
+        $saleItemsGross = round((float) $SaleReturn->details->sum(fn ($d) => (float) $d->total), 2);
+        $rawSaleDiscount = (float) ($SaleReturn->discount ?? 0);
+        $saleDiscountMethod = (string) ($SaleReturn->discount_Method ?? '2');
+        $saleOrderDiscount = $saleDiscountMethod === '1'
+            ? round($saleItemsGross * ($rawSaleDiscount / 100), 2)
+            : round($rawSaleDiscount, 2);
+        $salePointsDiscount = round((float) ($SaleReturn->discount_from_points ?? 0), 2);
+        $saleTotalOrderDiscount = round(min($saleItemsGross, max(0.0, $saleOrderDiscount + $salePointsDiscount)), 2);
+
         $Return_detail['tax_rate'] = 0;
         $Return_detail['TaxNet'] = 0;
         $Return_detail['discount'] = 0;
+        $Return_detail['sale_items_gross'] = $saleItemsGross;
+        $Return_detail['sale_order_discount'] = $saleTotalOrderDiscount;
         $Return_detail['shipping'] = 0;
         $Return_detail['statut'] = 'received';
         $Return_detail['notes'] = '';

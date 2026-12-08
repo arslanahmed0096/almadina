@@ -16,6 +16,7 @@ use App\Models\EmailMessage;
 use App\Models\PaymentMethod;
 use App\Models\PaymentOpeningBalance;
 use App\Models\PaymentSale;
+use App\Models\PaymentSaleReturns;
 use App\Models\PosSetting;
 use App\Models\Product;
 use App\Models\product_warehouse;
@@ -339,6 +340,10 @@ class SalesController extends BaseController
             'payment.payment_method_id' => 'nullable|integer|exists:payment_methods,id',
             'payment.account_id' => 'nullable|integer|exists:accounts,id',
             'exchange_id' => 'nullable|integer|exists:sale_exchanges,id',
+            'exchange_settlement_mode' => 'nullable|in:refund,credit_balance',
+            'exchange_refund_amount' => 'nullable|numeric|min:0',
+            'exchange_refund_payment_method_id' => 'nullable|integer|exists:payment_methods,id',
+            'exchange_refund_account_id' => 'nullable|integer|exists:accounts,id',
         ]);
 
         $this->assertProductsSelectable($request->user('api'), $request->input('details', []));
@@ -368,9 +373,11 @@ class SalesController extends BaseController
                         'exchange_id' => ['The replacement must use the same customer and warehouse as the returned sale.'],
                     ]);
                 }
-                if ($transactionType !== 'sale' || $request->input('statut') !== 'completed') {
+                $isCompletedSale = ($transactionType === 'sale' && $request->input('statut') === 'completed');
+                $isOrderSale = ($transactionType === 'order');
+                if (! $isCompletedSale && ! $isOrderSale) {
                     throw ValidationException::withMessages([
-                        'exchange_id' => ['An exchange replacement must be saved as a completed sale.'],
+                        'exchange_id' => ['An exchange replacement must be saved as a completed sale or an order.'],
                     ]);
                 }
 
@@ -792,6 +799,68 @@ class SalesController extends BaseController
                         ? 'paid'
                         : ($effectiveSettlement > 0.009 ? 'partial' : 'unpaid'),
                 ]);
+
+                $remainingExchangeRefundable = max(0.0, round($exchangeCredit - (float) $order->GrandTotal, 2));
+                if (
+                    $remainingExchangeRefundable > 0.009
+                    && $request->input('exchange_settlement_mode') === 'refund'
+                    && $exchange->saleReturn
+                ) {
+                    $refundAmount = $request->filled('exchange_refund_amount')
+                        ? round((float) $request->input('exchange_refund_amount'), 2)
+                        : $remainingExchangeRefundable;
+
+                    if ($refundAmount > $remainingExchangeRefundable + 0.009) {
+                        throw ValidationException::withMessages([
+                            'exchange_refund_amount' => [
+                                'Refund amount cannot exceed the remaining exchange balance of ' . number_format($remainingExchangeRefundable, 2) . '.',
+                            ],
+                        ]);
+                    }
+
+                    if ($refundAmount > 0.009) {
+                        $refundMethodId = $request->input('exchange_refund_payment_method_id');
+                        if (! $refundMethodId) {
+                            throw ValidationException::withMessages([
+                                'exchange_refund_payment_method_id' => ['Select a payment method for the customer refund.'],
+                            ]);
+                        }
+                        $refundMethod = PaymentMethod::whereNull('deleted_at')->findOrFail($refundMethodId);
+                        $refundAccount = app(PaymentAccountService::class)->resolve(
+                            $refundMethod,
+                            $request->input('exchange_refund_account_id')
+                        );
+                        $refundAccountId = $refundAccount?->id;
+
+                        $saleReturn = $exchange->saleReturn;
+                        $newReturnPaid = round((float) $saleReturn->paid_amount + $refundAmount, 2);
+                        $returnRemaining = round((float) $saleReturn->GrandTotal - $newReturnPaid, 2);
+                        $returnPayStatus = $returnRemaining <= 0.009
+                            ? 'paid'
+                            : ($newReturnPaid > 0.009 ? 'partial' : 'unpaid');
+
+                        PaymentSaleReturns::create([
+                            'sale_return_id' => $saleReturn->id,
+                            'account_id' => $refundAccountId,
+                            'Ref' => app(PaymentSaleReturnsController::class)->getNumberOrder(),
+                            'date' => $request->date ?: Carbon::today()->toDateString(),
+                            'payment_method_id' => $refundMethod->id,
+                            'montant' => $refundAmount,
+                            'change' => 0,
+                            'notes' => "Exchange refund for {$order->Ref} (Return {$saleReturn->Ref})",
+                            'user_id' => Auth::user()->id,
+                        ]);
+
+                        if ($refundAccountId) {
+                            Account::whereKey($refundAccountId)->decrement('balance', $refundAmount);
+                        }
+
+                        $saleReturn->update([
+                            'paid_amount' => $newReturnPaid,
+                            'payment_statut' => $returnPayStatus,
+                        ]);
+                    }
+                }
             }
 
             if ($order->statut === 'completed') {
@@ -3250,6 +3319,138 @@ class SalesController extends BaseController
         }
 
         $this->authorizeForUser($user, 'update', Sale::class);
+    }
+
+    public function changeLog(Request $request, $id)
+    {
+        $this->authorizeForUser($request->user('api'), 'view', Sale::class);
+
+        $sale = Sale::with(['client:id,name,phone', 'user.roles'])
+            ->whereNull('deleted_at')
+            ->findOrFail($id);
+
+        $user = Auth::user();
+        if (! $user->is_all_warehouses) {
+            $warehouses_id = UserWarehouse::where('user_id', $user->id)
+                ->pluck('warehouse_id')
+                ->toArray();
+            if (empty($sale->warehouse_id) || ! in_array($sale->warehouse_id, $warehouses_id)) {
+                return response()->json(['message' => 'You are not allowed to access this sale.'], 403);
+            }
+        }
+        if (! $user->hasRecordView()) {
+            $this->authorizeForUser($request->user('api'), 'check_record', $sale);
+        }
+
+        $formatUser = static function ($u): array {
+            if (! $u) {
+                return ['name' => 'System', 'role' => null];
+            }
+            $fullName = trim((string) ($u->firstname . ' ' . $u->lastname));
+            $roles = $u->relationLoaded('roles') ? $u->roles : $u->roles()->get();
+            return [
+                'name' => $fullName !== '' ? $fullName : (string) ($u->username ?? 'System'),
+                'role' => $roles->pluck('name')->filter()->implode(', ') ?: null,
+            ];
+        };
+
+        $creatorInfo = $formatUser($sale->user);
+
+        $itemChanges = [];
+        if (Schema::hasTable('sale_item_changes')) {
+            $changes = \App\Models\SaleItemChange::with('user.roles')
+                ->where('sale_id', $sale->id)
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->get();
+            $itemChanges = app(SaleItemChangeService::class)->present($changes);
+        }
+
+        $exchanges = [];
+        if (Schema::hasTable('sale_exchanges')) {
+            $exchangeRecords = SaleExchange::with([
+                'originalSale:id,Ref,GrandTotal',
+                'saleReturn.details.product:id,name,code',
+                'replacementSale.details.product:id,name,code',
+                'replacementSale.details.productVariant:id,name,code',
+                'creator.roles',
+            ])
+                ->where(function ($q) use ($sale) {
+                    $q->where('original_sale_id', $sale->id)
+                        ->orWhere('replacement_sale_id', $sale->id);
+                })
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->get();
+
+            foreach ($exchangeRecords as $ex) {
+                $exCreator = $formatUser($ex->creator);
+                $returnedItems = $ex->saleReturn
+                    ? $ex->saleReturn->details->map(static function ($d) {
+                        $product = $d->product;
+                        $variant = $d->product_variant_id ? ProductVariant::find($d->product_variant_id) : null;
+                        return [
+                            'name' => (string) ($product->name ?? 'Unknown product'),
+                            'code' => (string) ($variant->code ?? $product->code ?? ''),
+                            'variant' => $variant?->name,
+                            'quantity' => (float) $d->quantity,
+                            'price' => round((float) ($d->price ?? 0), 2),
+                            'total' => round((float) ($d->total ?? 0), 2),
+                        ];
+                    })->values()->all()
+                    : [];
+
+                $replacementItems = $ex->replacementSale
+                    ? $ex->replacementSale->details->map(static function ($d) {
+                        $product = $d->product;
+                        $variant = $d->productVariant;
+                        return [
+                            'name' => (string) ($product->name ?? 'Unknown product'),
+                            'code' => (string) ($variant->code ?? $product->code ?? ''),
+                            'variant' => $variant?->name,
+                            'quantity' => (float) $d->quantity,
+                            'price' => round((float) ($d->price ?? 0), 2),
+                            'total' => round((float) ($d->total ?? 0), 2),
+                        ];
+                    })->values()->all()
+                    : [];
+
+                $exchanges[] = [
+                    'id' => (int) $ex->id,
+                    'status' => (string) $ex->status,
+                    'original_sale_id' => $ex->original_sale_id,
+                    'original_sale_ref' => $ex->originalSale?->Ref,
+                    'sale_return_id' => $ex->sale_return_id,
+                    'sale_return_ref' => $ex->saleReturn?->Ref,
+                    'return_credit' => round((float) ($ex->saleReturn?->GrandTotal ?? 0), 2),
+                    'replacement_sale_id' => $ex->replacement_sale_id,
+                    'replacement_sale_ref' => $ex->replacementSale?->Ref,
+                    'replacement_total' => $ex->replacementSale ? round((float) $ex->replacementSale->GrandTotal, 2) : null,
+                    'returned_items' => $returnedItems,
+                    'replacement_items' => $replacementItems,
+                    'changed_by' => $exCreator['name'],
+                    'changed_by_role' => $exCreator['role'],
+                    'created_at' => optional($ex->created_at)->toIso8601String(),
+                    'updated_at' => optional($ex->updated_at)->toIso8601String(),
+                ];
+            }
+        }
+
+        return response()->json([
+            'sale' => [
+                'id' => (int) $sale->id,
+                'Ref' => (string) $sale->Ref,
+                'date' => (string) $sale->date,
+                'statut' => (string) $sale->statut,
+                'GrandTotal' => round((float) $sale->GrandTotal, 2),
+                'client_name' => (string) ($sale->client?->name ?? ''),
+                'created_by' => $creatorInfo['name'],
+                'created_by_role' => $creatorInfo['role'],
+                'created_at' => optional($sale->created_at)->toIso8601String(),
+            ],
+            'item_changes' => $itemChanges,
+            'exchanges' => $exchanges,
+        ]);
     }
 
     public function edit(Request $request, $id)

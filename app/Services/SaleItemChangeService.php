@@ -67,6 +67,11 @@ class SaleItemChangeService
             $userName = $user
                 ? trim((string) ($user->firstname.' '.$user->lastname))
                 : '';
+            $roleName = '';
+            if ($user) {
+                $roles = $user->relationLoaded('roles') ? $user->roles : $user->roles()->get();
+                $roleName = $roles->pluck('name')->filter()->implode(', ');
+            }
 
             return [
                 'id' => $change->id,
@@ -75,6 +80,7 @@ class SaleItemChangeService
                 'old_item' => $change->old_values,
                 'new_item' => $change->new_values,
                 'changed_by' => $userName !== '' ? $userName : ($user?->username ?? 'System'),
+                'changed_by_role' => $roleName !== '' ? $roleName : null,
                 'changed_at' => optional($change->created_at)->toIso8601String(),
             ];
         })->values()->all();
@@ -109,6 +115,8 @@ class SaleItemChangeService
             'code' => (string) ($variant->code ?? $product->code ?? ''),
             'variant' => $variant?->name,
             'quantity' => (float) $detail->quantity,
+            'price' => round((float) ($detail->price ?? 0), 2),
+            'total' => round((float) ($detail->total ?? 0), 2),
         ];
     }
 }

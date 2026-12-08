@@ -7,6 +7,7 @@ use App\Models\Product;
 use App\Models\product_warehouse;
 use App\Models\Sale;
 use App\Models\SaleDetail;
+use App\Models\SaleExchange;
 use App\Models\SaleReturn;
 use App\Models\Shipment;
 use App\Models\ShipmentItem;
@@ -58,7 +59,8 @@ class ShipmentEligibilityService
         $availableStockByDetail = $this->availableQuantitiesForSale($sale);
 
         $saleTotalCents = max(0, $this->toCents($sale->GrandTotal));
-        $salePaidCents = max(0, $this->toCents($sale->paid_amount));
+        $exchangeCreditCents = $this->exchangeCreditCentsForSale($sale);
+        $salePaidCents = min($saleTotalCents, max(0, $this->toCents($sale->paid_amount)) + $exchangeCreditCents);
         $saleBalanceCents = max(0, $saleTotalCents - $salePaidCents);
         $totalShippedGoodsCents = array_sum(array_column($lineSplits, 'shipped'));
         $shippedCashUsedCents = min($totalShippedGoodsCents, $salePaidCents);
@@ -884,5 +886,19 @@ class ShipmentEligibilityService
     private function money(float $amount): string
     {
         return number_format(round($amount), 0, '.', ',');
+    }
+
+    private function exchangeCreditCentsForSale(Sale $sale): int
+    {
+        if (! Schema::hasTable('sale_exchanges')) {
+            return 0;
+        }
+
+        $exchange = SaleExchange::with(['saleReturn', 'originalSale'])
+            ->where('replacement_sale_id', $sale->id)
+            ->where('status', 'completed')
+            ->first();
+
+        return $exchange ? max(0, $this->toCents($exchange->availableCredit())) : 0;
     }
 }

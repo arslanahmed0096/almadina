@@ -17,16 +17,6 @@
                 <lucide-icon name="chevron-left" />
                 <span>{{$t('Back')}}</span>
               </router-link>
-
-              <router-link
-                v-if="currentUserPermissions && currentUserPermissions.includes('Sale_Returns_add') && currentUserPermissions.includes('Sales_add') && sale.sale_has_return == 'no' && (sale.statut == 'completed' || sale.has_delivered_items)"
-                title="Exchange Product"
-                class="action-btn btn-edit"
-                :to="{ name: 'sale_return', params: { id: $route.params.id }, query: { exchange: 1 } }"
-              >
-                <lucide-icon name="refresh-cw" />
-                <span>Exchange</span>
-              </router-link>
             </div>
 
             <!-- Primary Actions Group -->
@@ -74,6 +64,42 @@
                 <lucide-icon name="receipt" />
                 <span>{{$t('print')}}</span>
               </button>
+            </div>
+
+            <!-- Return & Exchange Actions Group -->
+            <div
+              class="button-group return-exchange-actions"
+              v-if="currentUserPermissions && currentUserPermissions.includes('Sale_Returns_add') && (sale.sale_has_return == 'yes' || sale.statut == 'completed' || sale.has_delivered_items)"
+            >
+              <router-link
+                v-if="sale.sale_has_return == 'no' && (sale.statut == 'completed' || sale.has_delivered_items)"
+                title="Return Sale"
+                class="action-btn btn-return"
+                :to="{ name: 'sale_return', params: { id: $route.params.id } }"
+              >
+                <lucide-icon name="arrow-left" />
+                <span>Return Sale</span>
+              </router-link>
+
+              <router-link
+                v-else-if="sale.sale_has_return == 'yes' && sale.salereturn_id"
+                title="Return Sale"
+                class="action-btn btn-return"
+                :to="'/app/sale_return/edit/' + sale.salereturn_id + '/' + $route.params.id"
+              >
+                <lucide-icon name="arrow-left" />
+                <span>Return Sale</span>
+              </router-link>
+
+              <router-link
+                v-if="currentUserPermissions.includes('Sales_add') && sale.sale_has_return == 'no' && (sale.statut == 'completed' || sale.has_delivered_items)"
+                title="Exchange Product"
+                class="action-btn btn-exchange"
+                :to="{ name: 'sale_return', params: { id: $route.params.id }, query: { exchange: 1 } }"
+              >
+                <lucide-icon name="refresh-cw" />
+                <span>Exchange Product</span>
+              </router-link>
             </div>
           </div>
         </b-col>
@@ -365,77 +391,195 @@
         </div>
       </div>
     </b-card>
-    <b-card v-if="!isLoading && exchange" class="mt-4 no-print">
-      <h5 class="font-weight-bold mb-3">
-        <lucide-icon name="refresh-cw" class="mr-2" />Product Exchange
-      </h5>
-      <div class="mb-3">
-        <div v-for="item in exchange.returned_items || []" :key="'returned-' + item.code" class="text-danger">
-          Returned: <strong>{{ item.name }}</strong> ({{ item.code }}) × {{ formatNumber(item.quantity, 2) }}
-        </div>
-        <div v-for="item in exchange.replacement_items || []" :key="'replacement-' + item.code" class="text-success">
-          Replacement: <strong>{{ item.name }}</strong> ({{ item.code }}) × {{ formatNumber(item.quantity, 2) }}
-        </div>
+    <b-card v-if="!isLoading" class="mt-4 no-print">
+      <div class="d-flex justify-content-between align-items-center flex-wrap mb-3">
+        <h5 class="font-weight-bold mb-0" style="color: #111827;">
+          <lucide-icon name="history" class="mr-2" />Sale Change &amp; Exchange Log
+        </h5>
+        <span v-if="changeLogLoading" class="small text-muted">Loading...</span>
       </div>
-      <b-row>
-        <b-col md="4">
-          <small class="text-muted d-block">Original sale</small>
-          <router-link :to="{ name: 'detail_sale', params: { id: exchange.original_sale_id } }">
-            {{ exchange.original_sale_ref }}
-          </router-link>
-        </b-col>
-        <b-col md="4">
-          <small class="text-muted d-block">Returned product credit</small>
-          <router-link :to="{ name: 'detail_sale_return', params: { id: exchange.sale_return_id } }">
-            {{ exchange.sale_return_ref }}
-          </router-link>
-          · {{ formatPriceWithSymbol(currentUser.currency, exchange.return_credit, 2) }}
-        </b-col>
-        <b-col md="4">
-          <small class="text-muted d-block">Replacement sale</small>
-          <router-link v-if="exchange.replacement_sale_id" :to="{ name: 'detail_sale', params: { id: exchange.replacement_sale_id } }">
-            {{ exchange.replacement_sale_ref }}
-          </router-link>
-          <router-link
-            v-else-if="exchange.status === 'awaiting_replacement'"
-            :to="{ name: 'store_sale', query: { exchange_id: exchange.id } }"
-            class="btn btn-sm btn-primary"
-          >
-            Continue exchange
-          </router-link>
-          <span v-else class="text-muted">Exchange cancelled</span>
-        </b-col>
-      </b-row>
-      <div v-if="exchange.replacement_sale_id" class="mt-3 font-weight-bold">
-        <span v-if="exchange.difference > 0">Customer paid/owes difference: {{ formatPriceWithSymbol(currentUser.currency, exchange.difference, 2) }}</span>
-        <span v-else-if="exchange.difference < 0">Remaining customer credit: {{ formatPriceWithSymbol(currentUser.currency, Math.abs(exchange.difference), 2) }}</span>
-        <span v-else>Even exchange — no price difference.</span>
-      </div>
-    </b-card>
-    <b-card v-if="!isLoading && item_changes.length" class="mt-4 no-print">
-      <h5 class="font-weight-bold mb-3">
-        <lucide-icon name="history" class="mr-2" />Order Item Change History
-      </h5>
+
       <div
-        v-for="change in item_changes"
-        :key="change.id"
-        class="border-left border-primary pl-3 py-2 mb-3"
+        v-if="changeLogData && changeLogData.sale"
+        class="border rounded p-3 mb-3 d-flex justify-content-between flex-wrap"
+        style="background: #f8f9fc; border-color: #e2e8f0 !important; color: #1f2937;"
       >
-        <div v-if="change.action === 'product_replaced'">
-          <strong>Product changed:</strong>
-          {{ changeItemLabel(change.old_item) }}
-          <lucide-icon name="arrow-right" class="mx-1" />
-          {{ changeItemLabel(change.new_item) }}
+        <div>
+          <div class="font-weight-bold" style="color: #111827; font-size: 15px;">
+            {{ changeLogData.sale.Ref }}
+            <span class="badge badge-primary ml-1">{{ changeLogData.sale.statut }}</span>
+          </div>
+          <div class="small mt-1" style="color: #4b5563;">
+            Customer: <strong style="color: #111827;">{{ changeLogData.sale.client_name || '-' }}</strong>
+          </div>
         </div>
-        <div v-else-if="change.action === 'product_removed'">
-          <strong>Product removed:</strong> {{ changeItemLabel(change.old_item) }}
+        <div class="text-md-right small" style="color: #4b5563;">
+          <div>
+            Created by: <strong style="color: #111827;">{{ changeLogData.sale.created_by }}</strong>
+            <span v-if="changeLogData.sale.created_by_role" class="badge badge-info ml-1">
+              {{ changeLogData.sale.created_by_role }}
+            </span>
+          </div>
+          <div class="mt-1" style="color: #4b5563;">{{ formatChangeDate(changeLogData.sale.created_at) }}</div>
         </div>
-        <div v-else>
-          <strong>Product added:</strong> {{ changeItemLabel(change.new_item) }}
+      </div>
+
+      <!-- Product Exchanges Section -->
+      <div v-if="changeLogExchanges.length" class="mb-4">
+        <h6 class="font-weight-bold text-primary mb-2">
+          <lucide-icon name="refresh-cw" class="mr-1" /> Product Exchanges ({{ changeLogExchanges.length }})
+        </h6>
+        <div
+          v-for="ex in changeLogExchanges"
+          :key="'detail-ex-' + ex.id"
+          class="border rounded p-3 mb-2 bg-white"
+          style="border-color: #e2e8f0 !important;"
+        >
+          <div class="d-flex justify-content-between align-items-center flex-wrap mb-2 pb-2 border-bottom">
+            <div class="small" style="color: #374151;">
+              Changed by: <strong style="color: #111827;">{{ ex.changed_by || 'System' }}</strong>
+              <span v-if="ex.changed_by_role" class="badge badge-info ml-1">{{ ex.changed_by_role }}</span>
+            </div>
+            <div class="small" style="color: #4b5563;">
+              <span v-if="ex.created_at">{{ formatChangeDate(ex.created_at) }}</span>
+              <span class="badge ml-1" :class="ex.status === 'completed' ? 'badge-success' : 'badge-warning'">
+                {{ ex.status }}
+              </span>
+            </div>
+          </div>
+
+          <b-row>
+            <b-col md="6" class="mb-2">
+              <div class="small font-weight-bold text-danger mb-1">Previous / Returned Item(s)</div>
+              <div v-for="(item, idx) in ex.returned_items || []" :key="'detail-ret-' + idx" class="small" style="color: #1f2937;">
+                <strong>{{ item.name }}</strong>
+                <span v-if="item.code" style="color: #6b7280;"> ({{ item.code }})</span>
+                &times; {{ formatNumber(item.quantity, 2) }}
+                <span v-if="item.total" style="color: #4b5563;"> — {{ formatPriceWithSymbol(currentUser.currency, item.total, 2) }}</span>
+              </div>
+            </b-col>
+            <b-col md="6" class="mb-2">
+              <div class="small font-weight-bold text-success mb-1">New / Replacement Item(s)</div>
+              <template v-if="ex.replacement_items && ex.replacement_items.length">
+                <div v-for="(item, idx) in ex.replacement_items" :key="'detail-rep-' + idx" class="small" style="color: #1f2937;">
+                  <strong>{{ item.name }}</strong>
+                  <span v-if="item.code" style="color: #6b7280;"> ({{ item.code }})</span>
+                  &times; {{ formatNumber(item.quantity, 2) }}
+                  <span v-if="item.total" style="color: #4b5563;"> — {{ formatPriceWithSymbol(currentUser.currency, item.total, 2) }}</span>
+                </div>
+              </template>
+              <div v-else-if="ex.status === 'awaiting_replacement'" class="small">
+                <router-link
+                  :to="{ name: 'store_sale', query: { exchange_id: ex.id } }"
+                  class="btn btn-sm btn-primary"
+                >
+                  Continue exchange
+                </router-link>
+              </div>
+              <div v-else class="small text-muted">Exchange cancelled</div>
+            </b-col>
+          </b-row>
+
+          <div class="small mt-2 pt-2 border-top d-flex flex-wrap align-items-center" style="gap: 14px; color: #4b5563;">
+            <span v-if="ex.original_sale_ref">
+              Original Sale:
+              <router-link :to="{ name: 'detail_sale', params: { id: ex.original_sale_id } }">
+                {{ ex.original_sale_ref }}
+              </router-link>
+            </span>
+            <span v-if="ex.sale_return_ref">
+              Return:
+              <router-link :to="{ name: 'detail_sale_return', params: { id: ex.sale_return_id } }">
+                {{ ex.sale_return_ref }}
+              </router-link>
+              ({{ formatPriceWithSymbol(currentUser.currency, ex.return_credit, 2) }})
+            </span>
+            <span v-if="ex.replacement_sale_ref">
+              Replacement Sale:
+              <router-link :to="{ name: 'detail_sale', params: { id: ex.replacement_sale_id } }">
+                {{ ex.replacement_sale_ref }}
+              </router-link>
+              <span v-if="ex.replacement_total !== undefined">
+                ({{ formatPriceWithSymbol(currentUser.currency, ex.replacement_total, 2) }})
+              </span>
+            </span>
+            <span v-if="ex.replacement_sale_id && ex.difference !== undefined" class="font-weight-bold" style="color: #111827;">
+              <template v-if="ex.difference > 0">
+                Customer paid/owes difference: {{ formatPriceWithSymbol(currentUser.currency, ex.difference, 2) }}
+              </template>
+              <template v-else-if="ex.difference < 0">
+                Remaining customer credit: {{ formatPriceWithSymbol(currentUser.currency, Math.abs(ex.difference), 2) }}
+              </template>
+              <template v-else>Even exchange</template>
+            </span>
+          </div>
         </div>
-        <small class="text-muted">
-          {{ change.changed_by || 'System' }} · {{ formatChangeDate(change.changed_at) }}
-        </small>
+      </div>
+
+      <!-- Order / Sale Item Changes Section -->
+      <div v-if="changeLogItemChanges.length">
+        <h6 class="font-weight-bold mb-2" style="color: #111827;">
+          <lucide-icon name="edit-3" class="mr-1" /> Order / Sale Item Changes ({{ changeLogItemChanges.length }})
+        </h6>
+        <div class="table-responsive">
+          <table class="table table-sm table-bordered mb-0">
+            <thead style="background: #f1f5f9; color: #1f2937;">
+              <tr>
+                <th>Date &amp; Time</th>
+                <th>Changed By</th>
+                <th>Action</th>
+                <th>Previous Item</th>
+                <th>New Item</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="chg in changeLogItemChanges" :key="'detail-chg-' + chg.id">
+                <td class="small text-nowrap" style="color: #374151;">{{ formatChangeDate(chg.changed_at) }}</td>
+                <td class="small">
+                  <strong style="color: #111827;">{{ chg.changed_by || 'System' }}</strong>
+                  <div v-if="chg.changed_by_role">
+                    <span class="badge badge-info">{{ chg.changed_by_role }}</span>
+                  </div>
+                </td>
+                <td>
+                  <span class="badge" :class="changeActionBadge(chg.action)">
+                    {{ changeActionLabel(chg.action) }}
+                  </span>
+                </td>
+                <td class="small">
+                  <template v-if="chg.old_item">
+                    <strong class="text-danger">{{ chg.old_item.name }}</strong>
+                    <div style="color: #4b5563;">
+                      <span v-if="chg.old_item.code">{{ chg.old_item.code }} · </span>
+                      Qty: {{ chg.old_item.quantity }}
+                      <span v-if="chg.old_item.total"> · {{ formatPriceWithSymbol(currentUser.currency, chg.old_item.total, 2) }}</span>
+                    </div>
+                  </template>
+                  <span v-else class="text-muted">—</span>
+                </td>
+                <td class="small">
+                  <template v-if="chg.new_item">
+                    <strong class="text-success">{{ chg.new_item.name }}</strong>
+                    <div style="color: #4b5563;">
+                      <span v-if="chg.new_item.code">{{ chg.new_item.code }} · </span>
+                      Qty: {{ chg.new_item.quantity }}
+                      <span v-if="chg.new_item.total"> · {{ formatPriceWithSymbol(currentUser.currency, chg.new_item.total, 2) }}</span>
+                    </div>
+                  </template>
+                  <span v-else class="text-muted">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div
+        v-if="!changeLogLoading && !changeLogExchanges.length && !changeLogItemChanges.length"
+        class="text-center py-4 border rounded small"
+        style="background: #ffffff; border-color: #e2e8f0 !important; color: #6b7280;"
+      >
+        No item changes or product exchanges recorded for this sale yet.
       </div>
     </b-card>
   </div>
@@ -454,6 +598,20 @@ import Util from "../../../../utils/index";
 export default {
   computed: {
     ...mapGetters(["currentUserPermissions", "currentUser"]),
+
+    changeLogExchanges() {
+      if (this.changeLogData && Array.isArray(this.changeLogData.exchanges)) {
+        return this.changeLogData.exchanges;
+      }
+      return this.exchange ? [this.exchange] : [];
+    },
+
+    changeLogItemChanges() {
+      if (this.changeLogData && Array.isArray(this.changeLogData.item_changes)) {
+        return this.changeLogData.item_changes;
+      }
+      return Array.isArray(this.item_changes) ? this.item_changes : [];
+    },
 
     canEditSale() {
       if (!this.sale || this.sale.sale_has_return !== "no") return false;
@@ -520,6 +678,8 @@ export default {
       details: [],
       item_changes: [],
       exchange: null,
+      changeLogData: null,
+      changeLogLoading: false,
       tax_summary: [],
       variants: [],
       company: {},
@@ -541,6 +701,34 @@ export default {
       const variant = item.variant ? ` [${item.variant}]` : '';
       const code = item.code ? ` (${item.code})` : '';
       return `${item.name || 'Unknown product'}${variant}${code}`;
+    },
+
+    changeActionLabel(action) {
+      if (action === "product_replaced") return "Replaced";
+      if (action === "product_removed") return "Removed";
+      if (action === "product_added") return "Added";
+      return action || "Changed";
+    },
+
+    changeActionBadge(action) {
+      if (action === "product_replaced") return "badge-warning";
+      if (action === "product_removed") return "badge-danger";
+      if (action === "product_added") return "badge-success";
+      return "badge-secondary";
+    },
+
+    Get_Change_Log() {
+      const id = this.$route.params.id;
+      this.changeLogLoading = true;
+      axios
+        .get(`sales/${id}/change-log`)
+        .then(response => {
+          this.changeLogData = response.data || null;
+          this.changeLogLoading = false;
+        })
+        .catch(() => {
+          this.changeLogLoading = false;
+        });
     },
 
     formatChangeDate(value) {
@@ -911,8 +1099,20 @@ export default {
 
   //----------------------------- Created function-------------------
 
+  watch: {
+    "$route.params.id"(newId, oldId) {
+      if (newId && newId !== oldId) {
+        this.isLoading = true;
+        this.changeLogData = null;
+        this.Get_Details();
+        this.Get_Change_Log();
+      }
+    }
+  },
+
   created: function() {
     this.Get_Details();
+    this.Get_Change_Log();
   }
 };
 </script>
@@ -1050,6 +1250,28 @@ export default {
 .btn-print:hover {
   background: linear-gradient(135deg, #e0a800 0%, #d39e00 100%);
   color: #212529;
+}
+
+/* Return Sale Button */
+.btn-return {
+  background: linear-gradient(135deg, #fd7e14 0%, #e8590c 100%);
+  color: #ffffff;
+}
+
+.btn-return:hover {
+  background: linear-gradient(135deg, #e8590c 0%, #d9480f 100%);
+  color: #ffffff;
+}
+
+/* Exchange Product Button */
+.btn-exchange {
+  background: linear-gradient(135deg, #6f42c1 0%, #59359a 100%);
+  color: #ffffff;
+}
+
+.btn-exchange:hover {
+  background: linear-gradient(135deg, #59359a 0%, #492880 100%);
+  color: #ffffff;
 }
 
 /* Products - Desktop/Default Styles */

@@ -163,11 +163,12 @@
 
           <div
             v-if="Number(info.return_due || 0) > 0 || Number(info.credit_balance || 0) > 0"
-            class="d-flex justify-content-between small text-muted bg-light rounded px-2 py-2 mb-3"
+            class="d-flex justify-content-between small rounded px-2 py-2 mb-3"
+            style="background: #f8f9fc; border: 1px solid #e2e8f0; color: #4b5563;"
           >
-            <span>Credit Used: <strong class="text-dark">{{ currency }} {{ formatMoney(info.credit_balance) }}</strong></span>
+            <span>Credit Used: <strong style="color: #111827;">{{ currency }} {{ formatMoney(info.credit_balance) }}</strong></span>
             <span v-if="Number(info.return_due || 0) > 0">
-              Return Due: <strong class="text-warning">{{ currency }} {{ formatMoney(info.return_due) }}</strong>
+              Return Due: <strong style="color: #b45309;">{{ currency }} {{ formatMoney(info.return_due) }}</strong>
             </span>
           </div>
 
