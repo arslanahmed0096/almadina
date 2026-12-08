@@ -29,15 +29,34 @@ class PurchaseOrderController extends Controller
         $this->permit($request, 'purchase_orders_view');
         $query = PurchaseOrder::with(['provider:id,name', 'warehouse:id,name'])->withCount('gatePasses')->withSum('items as ordered_quantity', 'ordered_quantity');
         $this->scopeWarehouse($query, $request);
-        $query->when($request->search, function ($q, $search) {
+        $query->when(trim((string) $request->search), function ($q, $search) {
             $q->where(function ($q) use ($search) {
                 $q->where('number', 'like', "%{$search}%")
                     ->orWhereHas('provider', fn ($p) => $p->where('name', 'like', "%{$search}%"))
-                    ->orWhereHas('items', fn ($i) => $i->where('product_name', 'like', "%{$search}%")->orWhere('variant_name', 'like', "%{$search}%")->orWhere('sku', 'like', "%{$search}%"));
+                    ->orWhereHas('warehouse', fn ($w) => $w->where('name', 'like', "%{$search}%"))
+                    ->orWhereHas('items', fn ($i) => $i->where('product_name', 'like', "%{$search}%")->orWhere('variant_name', 'like', "%{$search}%")->orWhere('sku', 'like', "%{$search}%"))
+                    ->orWhereHas('gatePasses', fn ($g) => $g->where('number', 'like', "%{$search}%")->orWhere('supplier_gate_pass_number', 'like', "%{$search}%")->orWhere('vehicle_number', 'like', "%{$search}%")->orWhere('bilty_number', 'like', "%{$search}%"));
             });
-        })->when($request->provider_id, fn ($q, $id) => $q->where('provider_id', $id))
+        })->when(trim((string) $request->reference), fn ($q, $ref) => $q->where('number', 'like', "%{$ref}%"))
+            ->when($request->provider_id, fn ($q, $id) => $q->where('provider_id', $id))
             ->when($request->warehouse_id, fn ($q, $id) => $q->where('warehouse_id', $id))
             ->when($request->status, fn ($q, $status) => $q->where('status', $status))
+            ->when($request->gate_pass_status, function ($q, $gpStatus) {
+                $receivedSql = "(SELECT COALESCE(SUM(gpi.accepted_quantity), 0) FROM gate_pass_items gpi INNER JOIN gate_passes gp ON gp.id = gpi.gate_pass_id WHERE gp.purchase_order_id = purchase_orders.id AND gp.status IN ('accepted', 'partially_accepted'))";
+                $orderedSql = "(SELECT COALESCE(SUM(poi.ordered_quantity), 0) FROM purchase_order_items poi WHERE poi.purchase_order_id = purchase_orders.id)";
+                if ($gpStatus === 'cancelled') {
+                    $q->where('status', PurchaseOrderStatus::Cancelled->value);
+                } elseif ($gpStatus === 'pending_gate_pass') {
+                    $q->where('status', '<>', PurchaseOrderStatus::Cancelled->value)
+                        ->whereRaw("{$receivedSql} <= 0");
+                } elseif ($gpStatus === 'partial_gate_pass') {
+                    $q->where('status', '<>', PurchaseOrderStatus::Cancelled->value)
+                        ->whereRaw("{$receivedSql} > 0 AND {$orderedSql} > 0 AND ({$receivedSql} + 0.000001) < {$orderedSql}");
+                } elseif ($gpStatus === 'gate_pass_received') {
+                    $q->where('status', '<>', PurchaseOrderStatus::Cancelled->value)
+                        ->whereRaw("{$receivedSql} > 0 AND ({$orderedSql} <= 0 OR ({$receivedSql} + 0.000001) >= {$orderedSql})");
+                }
+            })
             ->when($request->date_from, fn ($q, $date) => $q->whereDate('order_date', '>=', $date))
             ->when($request->date_to, fn ($q, $date) => $q->whereDate('order_date', '<=', $date));
         $page = $query->latest('id')->paginate(min(100, max(1, (int) $request->get('limit', 20))));
@@ -64,7 +83,19 @@ class PurchaseOrderController extends Controller
                 ->setAttribute('can_edit', $canEdit);
         });
 
-        return response()->json($page);
+        $payload = $page->toArray();
+        if ($request->boolean('with_filters')) {
+            $warehouses = Warehouse::whereNull('deleted_at');
+            if (! $request->user('api')->is_all_warehouses && ! $request->user('api')->isSuperAdmin()) {
+                $warehouses->whereIn('id', UserWarehouse::where('user_id', $request->user('api')->id)->pluck('warehouse_id'));
+            }
+            $payload['filter_options'] = [
+                'providers' => Provider::whereNull('deleted_at')->orderBy('name')->get(['id', 'name']),
+                'warehouses' => $warehouses->orderBy('name')->get(['id', 'name']),
+            ];
+        }
+
+        return response()->json($payload);
     }
 
     public function metadata(Request $request)

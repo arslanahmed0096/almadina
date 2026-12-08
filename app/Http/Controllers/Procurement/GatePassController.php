@@ -30,8 +30,40 @@ class GatePassController extends Controller
         $this->permit($request, 'gate_passes_view');
         $q = GatePass::with(['purchaseOrder:id,number', 'provider:id,name', 'warehouse:id,name'])->withSum('items as delivered_quantity', 'delivered_quantity')->withSum('items as accepted_quantity', 'accepted_quantity');
         $this->scope($q, $request);
-        $q->when($request->search, fn ($q, $s) => $q->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('supplier_gate_pass_number', 'like', "%{$s}%")->orWhere('bilty_number', 'like', "%{$s}%")->orWhere('vehicle_number', 'like', "%{$s}%")->orWhereHas('purchaseOrder', fn ($p) => $p->where('number', 'like', "%{$s}%"))))
-            ->when($request->status, fn ($q, $v) => $q->where('status', $v));
+        $q->when(trim((string) $request->search), fn ($q, $s) => $q->where(fn ($q) => $q->where('number', 'like', "%{$s}%")
+            ->orWhere('supplier_gate_pass_number', 'like', "%{$s}%")
+            ->orWhere('bilty_number', 'like', "%{$s}%")
+            ->orWhere('vehicle_number', 'like', "%{$s}%")
+            ->orWhereHas('provider', fn ($p) => $p->where('name', 'like', "%{$s}%"))
+            ->orWhereHas('warehouse', fn ($w) => $w->where('name', 'like', "%{$s}%"))
+            ->orWhereHas('items', fn ($i) => $i->where('product_name', 'like', "%{$s}%")->orWhere('variant_name', 'like', "%{$s}%")->orWhere('sku', 'like', "%{$s}%"))
+            ->orWhereHas('purchaseOrder', fn ($p) => $p->where('number', 'like', "%{$s}%"))))
+            ->when(trim((string) $request->reference), fn ($q, $ref) => $q->where(fn ($q) => $q->where('number', 'like', "%{$ref}%")->orWhere('supplier_gate_pass_number', 'like', "%{$ref}%")->orWhereHas('purchaseOrder', fn ($p) => $p->where('number', 'like', "%{$ref}%"))))
+            ->when(trim((string) $request->vehicle_number), fn ($q, $v) => $q->where('vehicle_number', 'like', "%{$v}%"))
+            ->when(trim((string) $request->bilty_number), fn ($q, $v) => $q->where('bilty_number', 'like', "%{$v}%"))
+            ->when($request->receipt_type === 'direct', fn ($q) => $q->whereNull('purchase_order_id'))
+            ->when($request->receipt_type === 'purchase_order', fn ($q) => $q->whereNotNull('purchase_order_id'))
+            ->when($request->provider_id, fn ($q, $id) => $q->where('provider_id', $id))
+            ->when($request->warehouse_id, fn ($q, $id) => $q->where('warehouse_id', $id))
+            ->when($request->status, fn ($q, $v) => $q->where('status', $v))
+            ->when($request->invoice_status, function ($q, $invStatus) {
+                $acceptedSql = '(SELECT COALESCE(SUM(gpi.accepted_quantity), 0) FROM gate_pass_items gpi WHERE gpi.gate_pass_id = gate_passes.id)';
+                $invoicedSql = "(COALESCE((SELECT SUM(sii.quantity) FROM supplier_invoice_items sii INNER JOIN supplier_invoices si ON si.id = sii.supplier_invoice_id INNER JOIN gate_pass_items gpi ON gpi.id = sii.gate_pass_item_id WHERE gpi.gate_pass_id = gate_passes.id AND si.status <> 'cancelled'), 0) + COALESCE((SELECT SUM(pgpi.quantity) FROM purchase_gate_pass_items pgpi INNER JOIN purchases p ON p.id = pgpi.purchase_id INNER JOIN gate_pass_items gpi ON gpi.id = pgpi.gate_pass_item_id WHERE gpi.gate_pass_id = gate_passes.id AND p.deleted_at IS NULL AND p.posting_status <> 'cancelled'), 0))";
+                if ($invStatus === 'not_applicable') {
+                    $q->whereIn('status', ['cancelled', 'rejected']);
+                } elseif ($invStatus === 'pending_invoice') {
+                    $q->whereNotIn('status', ['cancelled', 'rejected'])
+                        ->whereRaw("{$invoicedSql} <= 0");
+                } elseif ($invStatus === 'partial_invoice_received') {
+                    $q->whereNotIn('status', ['cancelled', 'rejected'])
+                        ->whereRaw("{$invoicedSql} > 0 AND {$acceptedSql} > 0 AND ({$invoicedSql} + 0.000001) < {$acceptedSql}");
+                } elseif ($invStatus === 'completed_invoice') {
+                    $q->whereNotIn('status', ['cancelled', 'rejected'])
+                        ->whereRaw("{$invoicedSql} > 0 AND ({$acceptedSql} <= 0 OR ({$invoicedSql} + 0.000001) >= {$acceptedSql})");
+                }
+            })
+            ->when($request->date_from, fn ($q, $date) => $q->whereDate('delivered_at', '>=', $date))
+            ->when($request->date_to, fn ($q, $date) => $q->whereDate('delivered_at', '<=', $date));
 
         $page = $q->latest('id')->paginate(min(100, max(1, (int) $request->get('limit', 20))));
         $purchaseOrderIds = $page->getCollection()->pluck('purchase_order_id')->filter()->unique()->values();
@@ -149,7 +181,19 @@ class GatePassController extends Controller
             return $gatePass;
         });
 
-        return response()->json($page);
+        $payload = $page->toArray();
+        if ($request->boolean('with_filters')) {
+            $warehouses = Warehouse::whereNull('deleted_at');
+            if (! $request->user('api')->is_all_warehouses && ! $request->user('api')->isSuperAdmin()) {
+                $warehouses->whereIn('id', UserWarehouse::where('user_id', $request->user('api')->id)->pluck('warehouse_id'));
+            }
+            $payload['filter_options'] = [
+                'providers' => Provider::whereNull('deleted_at')->orderBy('name')->get(['id', 'name']),
+                'warehouses' => $warehouses->orderBy('name')->get(['id', 'name']),
+            ];
+        }
+
+        return response()->json($payload);
     }
 
     public function store(Request $request)

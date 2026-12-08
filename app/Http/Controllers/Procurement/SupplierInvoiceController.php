@@ -25,10 +25,32 @@ class SupplierInvoiceController extends Controller
             $ids = UserWarehouse::where('user_id', $request->user('api')->id)->pluck('warehouse_id');
             $q->whereHas('gatePass', fn ($g) => $g->whereIn('warehouse_id', $ids));
         }
-        $q->when($request->search, fn ($q, $s) => $q->where(fn ($q) => $q->where('supplier_invoice_number', 'like', "%{$s}%")->orWhere('number', 'like', "%{$s}%")->orWhereHas('provider', fn ($p) => $p->where('name', 'like', "%{$s}%"))->orWhereHas('purchaseOrder', fn ($p) => $p->where('number', 'like', "%{$s}%"))))
-            ->when($request->tax_type, fn ($q, $v) => $q->where('tax_type', $v))->when($request->status, fn ($q, $v) => $q->where('status', $v));
+        $q->when(trim((string) $request->search), fn ($q, $s) => $q->where(fn ($q) => $q->where('supplier_invoice_number', 'like', "%{$s}%")
+            ->orWhere('number', 'like', "%{$s}%")
+            ->orWhereHas('provider', fn ($p) => $p->where('name', 'like', "%{$s}%"))
+            ->orWhereHas('purchaseOrder', fn ($p) => $p->where('number', 'like', "%{$s}%"))
+            ->orWhereHas('gatePass', fn ($g) => $g->where('number', 'like', "%{$s}%")->orWhere('vehicle_number', 'like', "%{$s}%")->orWhere('bilty_number', 'like', "%{$s}%"))))
+            ->when(trim((string) $request->reference), fn ($q, $ref) => $q->where(fn ($q) => $q->where('supplier_invoice_number', 'like', "%{$ref}%")->orWhere('number', 'like', "%{$ref}%")->orWhereHas('purchaseOrder', fn ($p) => $p->where('number', 'like', "%{$ref}%"))->orWhereHas('gatePass', fn ($g) => $g->where('number', 'like', "%{$ref}%"))))
+            ->when($request->provider_id, fn ($q, $id) => $q->where('provider_id', $id))
+            ->when($request->warehouse_id, fn ($q, $id) => $q->whereHas('gatePass', fn ($g) => $g->where('warehouse_id', $id)))
+            ->when($request->tax_type, fn ($q, $v) => $q->where('tax_type', $v))
+            ->when($request->status, fn ($q, $v) => $q->where('status', $v))
+            ->when($request->date_from, fn ($q, $date) => $q->whereDate('invoice_date', '>=', $date))
+            ->when($request->date_to, fn ($q, $date) => $q->whereDate('invoice_date', '<=', $date));
 
-        return response()->json($q->latest('id')->paginate(min(100, max(1, (int) $request->get('limit', 20)))));
+        $payload = $q->latest('id')->paginate(min(100, max(1, (int) $request->get('limit', 20))))->toArray();
+        if ($request->boolean('with_filters')) {
+            $warehouses = \App\Models\Warehouse::whereNull('deleted_at');
+            if (! $request->user('api')->is_all_warehouses && ! $request->user('api')->isSuperAdmin()) {
+                $warehouses->whereIn('id', UserWarehouse::where('user_id', $request->user('api')->id)->pluck('warehouse_id'));
+            }
+            $payload['filter_options'] = [
+                'providers' => \App\Models\Provider::whereNull('deleted_at')->orderBy('name')->get(['id', 'name']),
+                'warehouses' => $warehouses->orderBy('name')->get(['id', 'name']),
+            ];
+        }
+
+        return response()->json($payload);
     }
 
     public function metadata(Request $request, GatePass $gatePass)
