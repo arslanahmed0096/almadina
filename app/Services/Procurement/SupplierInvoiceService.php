@@ -184,6 +184,7 @@ class SupplierInvoiceService
                 }
             }
             $invoice->update(['status' => SupplierInvoiceStatus::Posted->value]);
+            app(\App\Services\ProductMarginPricingService::class)->syncPurchase($purchase->fresh());
             $this->audit->record($purchase, 'purchase_posted', [], $purchase->toArray(), 'Physical stock was already received by the Gate Pass.', $invoice->purchase_order_id);
             $this->audit->record($invoice, 'posted_to_purchase', ['status' => 'recorded'], ['status' => 'posted', 'purchase_id' => $purchase->id], null, $invoice->purchase_order_id);
             $po = $invoice->purchase_order_id ? PurchaseOrder::findOrFail($invoice->purchase_order_id) : null;

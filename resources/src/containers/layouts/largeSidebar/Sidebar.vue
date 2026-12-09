@@ -781,6 +781,16 @@
 
           <li
             class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('barcode_view') || currentUserPermissions.includes('products_view'))"
+          >
+            <router-link class to="/app/products/price-tags">
+              <lucide-icon class="nav-icon" name="tag" />
+              <span class="item-name">Price Tags</span>
+            </router-link>
+          </li>
+
+          <li
+            class="nav-item"
             v-if="currentUserPermissions && currentUserPermissions.includes('count_stock')"
           >
             <router-link class to="/app/products/count_stock">

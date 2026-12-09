@@ -677,6 +677,8 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::get('get_product_detail_api/{id}', 'ProductsController@Get_Products_Details');
     Route::get('get_products_stock_alerts', 'ProductsController@Products_Alert');
     Route::get('barcode_create_page', 'ProductsController@Get_element_barcode');
+    Route::get('price-tags/meta', 'ProductsController@priceTagMeta');
+    Route::get('price-tags/search', 'ProductsController@priceTagSearch');
     Route::post('products/delete/by_selection', 'ProductsController@delete_by_selection');
     Route::get('show_product_data/{id}/{variant_id}', 'ProductsController@show_product_data');
     Route::get('show_product_data/{id}/{variant_id}/{warehouse_id}', 'ProductsController@show_product_data');

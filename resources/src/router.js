@@ -163,6 +163,15 @@ const baseRoutes = [
                     },
 
                     {
+                        path: "price-tags",
+                        name: "price_tags",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "price_tags" */ "./views/app/pages/products/price_tags"
+                            )
+                    },
+
+                    {
                         path: "count_stock",
                         name: "count_stock",
                         component: () =>

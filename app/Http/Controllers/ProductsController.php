@@ -195,6 +195,7 @@ class ProductsController extends BaseController
             $item['product_type'] = $product->type;
             $targetPricingDiscounts = [];
             if ($isPricingRequest && $canViewPricing) {
+                $pricingService->syncIfStale($product);
                 $item['invoice_print_price'] = (float) $product->invoice_print_price;
                 $item['company_rb_price'] = (float) $product->company_rb_price;
                 $item['mrp_price'] = (float) $product->mrp_price;
@@ -288,8 +289,9 @@ class ProductsController extends BaseController
                     ->get();
                 if ($isPricingRequest && $canViewPricing) {
                     $item['pricing_variants'] = $variants->map(function ($variant) use ($targetPricingDiscounts) {
-                        $purchasePricing = app(\App\Services\ProductMarginPricingService::class)
-                            ->effectivePurchasePrice($variant);
+                        $pricingService = app(\App\Services\ProductMarginPricingService::class);
+                        $pricingService->syncIfStale($variant);
+                        $purchasePricing = $pricingService->effectivePurchasePrice($variant);
 
                         return [
                             'id' => $variant->id,
@@ -574,6 +576,8 @@ class ProductsController extends BaseController
     private function pricingLevelPayload(Product $product): array
     {
         $product->loadMissing(['brand', 'category', 'categories']);
+        $pricingService = app(\App\Services\ProductMarginPricingService::class);
+        $pricingService->syncIfStale($product);
         $targetFurtherDiscounts = $this->targetDiscountVisibility->forPricing($product)->all();
 
         $payload = [
@@ -614,9 +618,9 @@ class ProductsController extends BaseController
                 ->whereNull('deleted_at')
                 ->orderBy('id')
                 ->get()
-                ->map(function ($variant) use ($targetFurtherDiscounts) {
-                    $purchasePricing = app(\App\Services\ProductMarginPricingService::class)
-                        ->effectivePurchasePrice($variant);
+                ->map(function ($variant) use ($targetFurtherDiscounts, $pricingService) {
+                    $pricingService->syncIfStale($variant);
+                    $purchasePricing = $pricingService->effectivePurchasePrice($variant);
 
                     return [
                     'id' => $variant->id,
@@ -2973,6 +2977,153 @@ class ProductsController extends BaseController
     }
 
     // ---------------- Show Elements Barcode ---------------\\
+
+    public function priceTagMeta(Request $request)
+    {
+        $user = $request->user('api');
+        if (! $user || (! $user->isSuperAdmin() && ! $user->hasPermission('barcode_view') && ! $user->hasPermission('products_view'))) {
+            abort(403);
+        }
+
+        $setting = \App\Models\Setting::whereNull('deleted_at')->first();
+
+        $warehouseQuery = Warehouse::whereNull('deleted_at')->orderBy('id');
+        if (! $user->isSuperAdmin() && ! $user->is_all_warehouses) {
+            $assignedIds = UserWarehouse::where('user_id', $user->id)->pluck('warehouse_id');
+            $warehouseQuery->whereIn('id', $assignedIds);
+        }
+        $warehouses = $warehouseQuery->get(['id', 'name', 'city', 'mobile']);
+
+        $branches = $warehouses->map(function ($w) use ($setting) {
+            $haystack = trim(($w->name ?? '') . ' ' . ($w->city ?? ''));
+            $city = 'Attock';
+            if (stripos($haystack, 'hazro') !== false) {
+                $city = 'Hazro';
+            } elseif (stripos($haystack, 'kamra') !== false) {
+                $city = 'Kamra';
+            } elseif (stripos($haystack, 'attock') !== false) {
+                $city = 'Attock';
+            } elseif (! empty($w->city)) {
+                $city = trim($w->city);
+            }
+
+            $rawPhone = preg_replace('/\D+/', '', (string) ($w->mobile ?: ($setting->CompanyPhone ?? '03144901626')));
+            $formattedPhone = strlen($rawPhone) === 11
+                ? substr($rawPhone, 0, 4) . '-' . substr($rawPhone, 4)
+                : ($w->mobile ?: ($setting->CompanyPhone ?? '0314-4901626'));
+
+            return [
+                'id' => $w->id,
+                'name' => $w->name,
+                'city' => $city,
+                'subtitle' => "— {$city}'s No. 1 —",
+                'phone' => $formattedPhone,
+            ];
+        })->values();
+
+        $branchLocked = ! $user->isSuperAdmin() && ! $user->is_all_warehouses && $branches->count() <= 1;
+
+        return response()->json([
+            'company' => [
+                'name' => $setting->CompanyName ?? 'AL-MADINA ELECTRONICS',
+                'phone' => $setting->CompanyPhone ?? '0314-4901626',
+                'logo' => $setting && $setting->logo ? '/images/' . $setting->logo : '/images/logo-default.png',
+            ],
+            'branches' => $branches,
+            'branch_locked' => $branchLocked,
+            'default_branch_id' => $branches->first()['id'] ?? null,
+            'price_sources' => [
+                ['value' => 'mrp_price', 'label' => 'Regular / MRP Price'],
+                ['value' => 'company_rb_price', 'label' => 'Company RB Price'],
+                ['value' => 'price', 'label' => 'Al-Madina Price'],
+                ['value' => 'wholesale_price', 'label' => 'Wholesale Price'],
+                ['value' => 'min_price', 'label' => 'Minimum Price'],
+                ['value' => 'fix_price', 'label' => 'Fix Price'],
+                ['value' => 'invoice_print_price', 'label' => 'Invoice Print Price'],
+            ],
+        ]);
+    }
+
+    public function priceTagSearch(Request $request)
+    {
+        $user = $request->user('api');
+        if (! $user || (! $user->isSuperAdmin() && ! $user->hasPermission('barcode_view') && ! $user->hasPermission('products_view'))) {
+            abort(403);
+        }
+
+        $term = trim((string) $request->get('q', ''));
+        if ($term === '') {
+            return response()->json(['items' => []]);
+        }
+
+        $products = Product::visibleTo($user)
+            ->whereNull('deleted_at')
+            ->where('is_active', 1)
+            ->where(function ($q) use ($term) {
+                $q->where('code', 'like', "%{$term}%")
+                    ->orWhere('name', 'like', "%{$term}%")
+                    ->orWhereHas('variants', function ($vq) use ($term) {
+                        $vq->whereNull('deleted_at')
+                            ->where(function ($inner) use ($term) {
+                                $inner->where('code', 'like', "%{$term}%")
+                                    ->orWhere('name', 'like', "%{$term}%");
+                            });
+                    });
+            })
+            ->with(['variants' => function ($vq) {
+                $vq->whereNull('deleted_at');
+            }])
+            ->orderBy('name')
+            ->limit(25)
+            ->get([
+                'id', 'code', 'name', 'is_variant',
+                'mrp_price', 'company_rb_price', 'price',
+                'wholesale_price', 'min_price', 'fix_price', 'invoice_print_price',
+            ]);
+
+        $items = [];
+        foreach ($products as $product) {
+            if ($product->is_variant && $product->variants && $product->variants->count() > 0) {
+                foreach ($product->variants as $variant) {
+                    $items[] = [
+                        'key' => $product->id . ':' . $variant->id,
+                        'product_id' => $product->id,
+                        'variant_id' => $variant->id,
+                        'code' => $variant->code ?: $product->code,
+                        'name' => trim($product->name . ' - ' . $variant->name),
+                        'prices' => [
+                            'mrp_price' => (float) ($variant->mrp_price ?: $product->mrp_price ?: 0),
+                            'company_rb_price' => (float) ($variant->company_rb_price ?: $product->company_rb_price ?: 0),
+                            'price' => (float) ($variant->price ?: $product->price ?: 0),
+                            'wholesale_price' => (float) ($variant->wholesale ?: $product->wholesale_price ?: 0),
+                            'min_price' => (float) ($variant->min_price ?: $product->min_price ?: 0),
+                            'fix_price' => (float) ($variant->fix_price ?: $product->fix_price ?: 0),
+                            'invoice_print_price' => (float) ($variant->invoice_print_price ?: $product->invoice_print_price ?: 0),
+                        ],
+                    ];
+                }
+            } else {
+                $items[] = [
+                    'key' => $product->id . ':0',
+                    'product_id' => $product->id,
+                    'variant_id' => null,
+                    'code' => $product->code,
+                    'name' => $product->name,
+                    'prices' => [
+                        'mrp_price' => (float) ($product->mrp_price ?: 0),
+                        'company_rb_price' => (float) ($product->company_rb_price ?: 0),
+                        'price' => (float) ($product->price ?: 0),
+                        'wholesale_price' => (float) ($product->wholesale_price ?: 0),
+                        'min_price' => (float) ($product->min_price ?: 0),
+                        'fix_price' => (float) ($product->fix_price ?: 0),
+                        'invoice_print_price' => (float) ($product->invoice_print_price ?: 0),
+                    ],
+                ];
+            }
+        }
+
+        return response()->json(['items' => array_slice($items, 0, 30)]);
+    }
 
     public function Get_element_barcode(Request $request)
     {

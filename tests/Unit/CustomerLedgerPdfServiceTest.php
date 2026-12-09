@@ -8,15 +8,16 @@ use Tests\TestCase;
 
 class CustomerLedgerPdfServiceTest extends TestCase
 {
-    public function test_detail_template_defines_separate_net_amount_and_balance_columns(): void
+    public function test_detail_template_avoids_duplicate_net_amount_column_and_keeps_balance_column(): void
     {
         $template = file_get_contents(resource_path('views/pdf/customer_ledger_detail.blade.php'));
 
-        $this->assertStringContainsString('<th class="num">Net Amount</th>', $template);
+        $this->assertStringNotContainsString('<th class="num">Net Amount</th>', $template);
+        $this->assertStringContainsString('<th class="num">Debit</th>', $template);
+        $this->assertStringContainsString('<th class="num">Credit</th>', $template);
         $this->assertStringContainsString('<th class="num">Balance</th>', $template);
-        $this->assertStringContainsString('<td colspan="10" class="num">Previous Balance:</td>', $template);
+        $this->assertStringContainsString('<td colspan="9" class="num">Previous Balance:</td>', $template);
         $this->assertStringContainsString("entry['allocations']", $template);
-        $this->assertStringContainsString('Products Purchased', $template);
         $this->assertStringContainsString("line['code']", $template);
     }
 

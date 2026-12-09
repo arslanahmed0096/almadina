@@ -642,6 +642,11 @@ class PricingLevelController extends Controller
      */
     private function currentPrices($model, PricingLevelDetail $detail): array
     {
+        $pricingService = app(ProductMarginPricingService::class);
+        if ($model) {
+            $pricingService->syncIfStale($model);
+        }
+
         $prices = [];
         foreach (self::PRICE_FIELDS as $field) {
             $modelField = $model instanceof ProductVariant && $field === 'wholesale_price'
@@ -651,7 +656,7 @@ class PricingLevelController extends Controller
         }
 
         $prices['purchase_price'] = $model
-            ? (float) app(ProductMarginPricingService::class)->effectivePurchasePrice($model)['price']
+            ? (float) $pricingService->effectivePurchasePrice($model)['price']
             : (float) ($detail->purchase_price ?? 0);
         $prices['pricing_margins'] = $model
             ? ($model->pricing_margins ?: [])

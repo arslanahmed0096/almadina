@@ -288,6 +288,12 @@
                   <span>{{ $t('Printbarcode') }}</span>
                 </router-link>
               </li>
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('barcode_view') || currentUserPermissions.includes('products_view'))">
+                <router-link to="/app/products/price-tags" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="tag" />
+                  <span>Price Tags</span>
+                </router-link>
+              </li>
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('count_stock')">
                 <router-link to="/app/products/count_stock" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="check-check" />

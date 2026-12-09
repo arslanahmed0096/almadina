@@ -18,7 +18,7 @@ class ProductMarginPricingService
 
     private const ROUNDING_INCREMENTS = [1, 10, 50, 100, 500, 1000];
 
-    public function apply(Model $product, array $rows): void
+    public function apply(Model $product, array $rows, bool $autoAdvanceOnTie = false): void
     {
         $discountResult = $this->applyFurtherDiscounts(
             $product,
@@ -47,10 +47,14 @@ class ProductMarginPricingService
             $marginProfit = round($type === 'percentage' ? $base * $value / 100 : $value);
             $rawPrice = round($base + $marginProfit);
             $price = (float) (ceil($rawPrice / $roundTo) * $roundTo);
-            $profit = round($price - $base);
             if ($previous !== null && $price <= $previous) {
-                throw ValidationException::withMessages(['pricing_margins' => 'Each next margin price must be higher than the preceding price.']);
+                if ($autoAdvanceOnTie) {
+                    $price = (float) ($previous + $roundTo);
+                } else {
+                    throw ValidationException::withMessages(['pricing_margins' => 'Each next margin price must be higher than the preceding price.']);
+                }
             }
+            $profit = round($price - $base);
             $previous = $price;
             $label = $index < count(self::FIELDS)
                 ? self::LABELS[$index]
@@ -192,6 +196,52 @@ class ProductMarginPricingService
         return ['price' => $cost > 0 ? $cost : 0, 'source' => $cost > 0 ? 'cost' : 'none'];
     }
 
+    public function syncModel(Model $model, ?float $fallbackPurchasePrice = null): bool
+    {
+        $effective = $this->effectivePurchasePrice($model);
+        $targetPrice = ($effective['source'] === 'invoice' && (float) $effective['price'] > 0)
+            ? round((float) $effective['price'], 2)
+            : ($fallbackPurchasePrice !== null && $fallbackPurchasePrice > 0 ? round($fallbackPurchasePrice, 2) : null);
+
+        if ($targetPrice === null || $targetPrice <= 0) {
+            return false;
+        }
+
+        $model->purchase_price = $targetPrice;
+        $rows = $model->pricing_margins ?: [];
+        $discounts = $model->further_discounts ?: [];
+        if ($rows || $discounts) {
+            $this->apply($model, $rows, true);
+        } else {
+            $model->further_discounted_price = $model->purchase_price;
+        }
+        $model->save();
+
+        return true;
+    }
+
+    public function syncIfStale(Model $model): bool
+    {
+        $rows = $model->pricing_margins ?: [];
+        $discounts = $model->further_discounts ?: [];
+        if (! $rows && ! $discounts) {
+            return false;
+        }
+
+        $effective = $this->effectivePurchasePrice($model);
+        if ($effective['source'] !== 'invoice' || (float) $effective['price'] <= 0) {
+            return false;
+        }
+
+        $stored = round((float) ($model->purchase_price ?? 0), 2);
+        $latest = round((float) $effective['price'], 2);
+        if (abs($stored - $latest) <= 0.01) {
+            return false;
+        }
+
+        return $this->syncModel($model, $latest);
+    }
+
     public function syncPurchase(Purchase $purchase): void
     {
         $lines = PurchaseDetail::where('purchase_id', $purchase->id)->get();
@@ -230,15 +280,8 @@ class ProductMarginPricingService
                 if (! $model || $allocation['quantity'] <= 0) {
                     continue;
                 }
-                $model->purchase_price = round($allocation['amount'] / $allocation['quantity'], 2);
-                $rows = $model->pricing_margins ?: [];
-                $discounts = $model->further_discounts ?: [];
-                if ($rows || $discounts) {
-                    $this->apply($model, $rows);
-                } else {
-                    $model->further_discounted_price = $model->purchase_price;
-                }
-                $model->save();
+                $lineUnitPrice = round($allocation['amount'] / $allocation['quantity'], 2);
+                $this->syncModel($model, $lineUnitPrice);
             }
         });
     }
