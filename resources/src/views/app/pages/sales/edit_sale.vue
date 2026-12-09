@@ -143,7 +143,10 @@
                     <b-button size="sm" variant="outline-secondary" @click="cancelProductReplacement">Cancel</b-button>
                   </b-alert>
                   <b-alert v-if="!itemsEditable" show variant="warning">
-                    Shipment has started. Order products are locked; use the sales return workflow for delivered items.
+                    All items on this order have already been shipped and are locked; use the sales return workflow for delivered items.
+                  </b-alert>
+                  <b-alert v-else-if="hasShippedItems" show variant="info">
+                    Some items on this order have already been shipped and are locked. You can still edit, replace, or remove unshipped items and add new products.
                   </b-alert>
                  
                   <div v-if="itemsEditable" id="autocomplete" class="autocomplete">
@@ -200,6 +203,13 @@
                             <span>{{detail.name}}</span>
                             <br>
                             <span class="badge badge-success">{{detail.code}}</span>
+                            <span
+                              v-if="Number(detail.shipped_qty || 0) > 0"
+                              class="badge ml-1"
+                              :class="detail.is_fully_shipped ? 'badge-secondary' : 'badge-info'"
+                            >
+                              Shipped: {{ formatNumber(detail.shipped_qty, 0) }} / {{ formatNumber(detail.quantity, 0) }}
+                            </span>
                             <div v-if="detail.warehouse_location" class="text-muted mt-1" style="font-size: 12px;">
                               {{ $t('Warehouse_Locations') }}: <strong>{{ detail.warehouse_location }}</strong>
                             </div>
@@ -218,7 +228,7 @@
                             <div class="quantity">
                               <b-input-group>
                                 <b-input-group-prepend>
-                                  <span v-show="detail.no_unit !== 0 || detail.product_type == 'is_service'"
+                                  <span v-show="(detail.no_unit !== 0 || detail.product_type == 'is_service') && !detail.is_fully_shipped"
                                     class="btn btn-primary btn-sm"
                                     @click="decrement(detail ,detail.detail_id)"
                                   >-</span>
@@ -226,13 +236,13 @@
                                 <input
                                   class="form-control"
                                   @input="Verified_Qty(detail,detail.detail_id)"
-                                  :min="0.00"
+                                  :min="Number(detail.shipped_qty || 0)"
                                   :max="sale.transaction_type === 'order' ? null : detail.stock"
                                   v-model.number="detail.quantity"
-                                  :disabled="detail.del === 1 || (detail.no_unit === 0 && detail.product_type != 'is_service')"
+                                  :disabled="detail.is_fully_shipped || detail.del === 1 || (detail.no_unit === 0 && detail.product_type != 'is_service')"
                                 >
                                 <b-input-group-append>
-                                  <span v-show="detail.no_unit !== 0 || detail.product_type == 'is_service'"
+                                  <span v-show="(detail.no_unit !== 0 || detail.product_type == 'is_service') && !detail.is_fully_shipped"
                                     class="btn btn-primary btn-sm"
                                     @click="increment(detail ,detail.detail_id)"
                                   >+</span>
@@ -245,15 +255,22 @@
                           <td>{{currentUser.currency}} {{formatNumber(detail.taxe * detail.quantity , 2)}}</td>
                           <td>{{currentUser.currency}} {{detail.subtotal.toFixed(2)}}</td>
                           <td v-show="detail.no_unit !== 0 || detail.product_type == 'is_service'">
-                            <lucide-icon class="text-25 text-success cursor-pointer" name="pencil" v-if="itemsEditable && currentUserPermissions && currentUserPermissions.includes('edit_product_sale')" @click="Modal_Updat_Detail(detail)" />
-                            <lucide-icon
-                              v-if="itemsEditable && sale.transaction_type === 'order'"
-                              class="text-25 text-primary cursor-pointer"
-                              name="refresh-cw"
-                              title="Change product"
-                              @click="beginProductReplacement(detail)"
-                            />
-                            <lucide-icon v-if="itemsEditable" class="text-25 text-danger cursor-pointer" name="x" title="Remove product" @click="delete_Product_Detail(detail.detail_id)" />
+                            <template v-if="detail.is_shipped">
+                              <span class="badge badge-secondary" title="Already shipped — cannot change or remove">
+                                {{ detail.is_fully_shipped ? 'Shipped' : 'Partial' }}
+                              </span>
+                            </template>
+                            <template v-else>
+                              <lucide-icon class="text-25 text-success cursor-pointer" name="pencil" v-if="itemsEditable && currentUserPermissions && currentUserPermissions.includes('edit_product_sale')" @click="Modal_Updat_Detail(detail)" />
+                              <lucide-icon
+                                v-if="itemsEditable && sale.transaction_type === 'order'"
+                                class="text-25 text-primary cursor-pointer"
+                                name="refresh-cw"
+                                title="Change product"
+                                @click="beginProductReplacement(detail)"
+                              />
+                              <lucide-icon v-if="itemsEditable" class="text-25 text-danger cursor-pointer" name="x" title="Remove product" @click="delete_Product_Detail(detail.detail_id)" />
+                            </template>
                             <div v-if="detail.replaced_from_name" class="text-muted mt-1" style="font-size: 11px;">
                               Changed from <strong>{{ detail.replaced_from_name }}</strong>
                             </div>
@@ -861,6 +878,7 @@ export default {
       products: [],
       details: [],
       itemsEditable: true,
+      hasShippedItems: false,
       replacementTargetDetailId: null,
       replacementTargetName: "",
       detail: {},
@@ -1416,7 +1434,7 @@ export default {
     },
 
     beginProductReplacement(detail) {
-      if (!this.itemsEditable || this.sale.transaction_type !== 'order') return;
+      if (!this.itemsEditable || this.sale.transaction_type !== 'order' || detail.is_shipped) return;
       this.replacementTargetDetailId = detail.detail_id;
       this.replacementTargetName = detail.name;
       this.$nextTick(() => {
@@ -1630,8 +1648,13 @@ export default {
       for (var i = 0; i < this.details.length; i++) {
         if (this.details[i].detail_id === id) {
           let quantity = Number(detail.quantity);
+          const shippedQty = Number(detail.shipped_qty || 0);
           if (!Number.isFinite(quantity) || quantity <= 0) {
-            quantity = Number(detail.qte_copy) || 1;
+            quantity = Math.max(shippedQty, Number(detail.qte_copy) || 1);
+          }
+          if (shippedQty > 0 && quantity < shippedQty) {
+            this.makeToast("warning", `Quantity cannot be less than already shipped quantity (${shippedQty}).`, this.$t("Warning"));
+            quantity = shippedQty;
           }
 
           if (this.sale.transaction_type !== 'order' && detail.etat == "new" && quantity > Number(detail.stock)) {
@@ -1682,7 +1705,12 @@ export default {
     decrement(detail, id) {
       for (var i = 0; i < this.details.length; i++) {
         if (this.details[i].detail_id == id) {
+          const shippedQty = Number(this.details[i].shipped_qty || 0);
           const nextQuantity = (Number(this.details[i].quantity) || 1) - 1;
+          if (shippedQty > 0 && nextQuantity < shippedQty) {
+            this.makeToast("warning", `Quantity cannot be less than already shipped quantity (${shippedQty}).`, this.$t("Warning"));
+            return;
+          }
           if (nextQuantity > 0) {
             if (this.sale.transaction_type !== 'order' && detail.etat == "new" && nextQuantity > Number(detail.stock)) {
               this.makeToast(
@@ -2207,6 +2235,7 @@ export default {
 
           this.details = response.data.details;
           this.itemsEditable = response.data.items_editable !== false;
+          this.hasShippedItems = !!response.data.has_shipped_items;
           this.clients = response.data.clients;
           this.warehouses = response.data.warehouses;
           this.sales_agents = response.data.sales_agents || [];

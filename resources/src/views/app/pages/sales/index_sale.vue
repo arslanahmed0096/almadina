@@ -2526,8 +2526,11 @@ export default {
       if (this.currentUserPermissions.includes("Sales_edit")) return true;
       if (!this.currentUserPermissions.includes("Sales_edit_order")) return false;
       const shipStatus = String(sale.shipping_status || "").toLowerCase().trim();
-      const isShipped = ["packed", "shipped", "delivered"].includes(shipStatus) || !!sale.has_delivered_items;
-      return sale.statut === "ordered" && !isShipped;
+      if (sale.statut !== "ordered" || shipStatus === "delivered") return false;
+      if (sale.has_unshipped_items !== undefined) {
+        return !!sale.has_unshipped_items;
+      }
+      return !["packed", "shipped", "delivered"].includes(shipStatus) && !sale.has_delivered_items;
     },
 
     Show_Change_Log(saleId) {

@@ -273,6 +273,7 @@ class SalesController extends BaseController
             $item['outstanding_amount'] = number_format($outstandingAmount, 2, '.', '');
             $item['credit_status'] = $creditService->creditStatus($Sale);
             $item['has_delivered_items'] = $returnEligibilityService->hasDeliveredItems($Sale);
+            $item['has_unshipped_items'] = $this->hasUnshippedOrderItems($Sale);
 
             $sellReturn = $saleReturnsBySaleId->get($Sale['id']);
             if ($sellReturn) {
@@ -1022,40 +1023,70 @@ class SalesController extends BaseController
                 // Edit Sale screen from completing a partially shipped sale or replaying
                 // inventory movements for lines that have already left the warehouse.
                 if (Schema::hasTable('shipment_items')) {
-                    $shippedDetailIds = ShipmentItem::whereIn('sale_detail_id', $old_sale_details->pluck('id'))
-                        ->pluck('sale_detail_id')
-                        ->map(fn ($detailId) => (int) $detailId)
-                        ->unique();
+                    $shippedQtyByDetail = ShipmentItem::query()
+                        ->join('shipments', 'shipments.id', '=', 'shipment_items.shipment_id')
+                        ->whereNull('shipments.deleted_at')
+                        ->whereIn('shipment_items.sale_detail_id', $old_sale_details->pluck('id'))
+                        ->selectRaw('shipment_items.sale_detail_id, SUM(shipment_items.quantity) as shipped_qty')
+                        ->groupBy('shipment_items.sale_detail_id')
+                        ->pluck('shipped_qty', 'shipment_items.sale_detail_id')
+                        ->map(fn ($qty) => (float) $qty);
 
-                    if ($shippedDetailIds->isNotEmpty()) {
+                    if ($shippedQtyByDetail->isNotEmpty()) {
                         $newDetailsById = collect($new_sale_details)
                             ->filter(fn ($detail) => ! empty($detail['id']))
                             ->keyBy(fn ($detail) => (int) $detail['id']);
 
-                        if ($newDetailsById->count() !== $old_sale_details->count()) {
-                            throw ValidationException::withMessages([
-                                'details' => ['Sale items cannot be added or removed after shipment has started.'],
-                            ]);
-                        }
-
                         foreach ($old_sale_details as $oldDetail) {
-                            $newDetail = $newDetailsById->get((int) $oldDetail->id);
-                            $lineChanged = ! $newDetail
-                                || (int) ($newDetail['product_id'] ?? 0) !== (int) $oldDetail->product_id
-                                || (int) ($newDetail['product_variant_id'] ?? 0) !== (int) ($oldDetail->product_variant_id ?? 0)
-                                || (int) ($newDetail['sale_unit_id'] ?? 0) !== (int) ($oldDetail->sale_unit_id ?? 0)
-                                || abs((float) ($newDetail['quantity'] ?? 0) - (float) $oldDetail->quantity) > 0.0001
-                                || abs((float) ($newDetail['subtotal'] ?? 0) - (float) $oldDetail->total) > 0.01;
+                            $shippedQty = (float) ($shippedQtyByDetail->get((int) $oldDetail->id) ?? 0);
+                            if ($shippedQty <= 0.0001) {
+                                continue;
+                            }
 
-                            if ($lineChanged) {
+                            $newDetail = $newDetailsById->get((int) $oldDetail->id);
+                            if (! $newDetail) {
                                 throw ValidationException::withMessages([
-                                    'details' => ['Sale item quantities, products, and totals cannot change after shipment has started.'],
+                                    'details' => ['Items that have already been shipped cannot be removed.'],
                                 ]);
+                            }
+
+                            $productChanged = (int) ($newDetail['product_id'] ?? 0) !== (int) $oldDetail->product_id
+                                || (int) ($newDetail['product_variant_id'] ?? 0) !== (int) ($oldDetail->product_variant_id ?? 0)
+                                || (int) ($newDetail['sale_unit_id'] ?? 0) !== (int) ($oldDetail->sale_unit_id ?? 0);
+                            if ($productChanged) {
+                                throw ValidationException::withMessages([
+                                    'details' => ['Items that have already been shipped cannot have their product changed.'],
+                                ]);
+                            }
+
+                            $newQty = (float) ($newDetail['quantity'] ?? 0);
+                            if ($newQty + 0.0001 < $shippedQty) {
+                                throw ValidationException::withMessages([
+                                    'details' => ['Quantity cannot be reduced below the already shipped quantity (' . rtrim(rtrim(number_format($shippedQty, 2, '.', ''), '0'), '.') . ').'],
+                                ]);
+                            }
+
+                            $isFullyShipped = $shippedQty >= ((float) $oldDetail->quantity - 0.0001);
+                            if ($isFullyShipped) {
+                                $lockedChanged = abs($newQty - (float) $oldDetail->quantity) > 0.0001
+                                    || abs((float) ($newDetail['subtotal'] ?? 0) - (float) $oldDetail->total) > 0.01;
+                                if ($lockedChanged) {
+                                    throw ValidationException::withMessages([
+                                        'details' => ['Fully shipped item quantities and totals cannot be changed.'],
+                                    ]);
+                                }
                             }
                         }
 
-                        $allItemsShipped = $old_sale_details->isNotEmpty()
-                            && $shippedDetailIds->count() === $old_sale_details->count();
+                        $allItemsShipped = count($new_sale_details) > 0 && collect($new_sale_details)->every(function ($detail) use ($shippedQtyByDetail) {
+                            $detailId = (int) ($detail['id'] ?? 0);
+                            if ($detailId <= 0) {
+                                return false;
+                            }
+                            $shippedQty = (float) ($shippedQtyByDetail->get($detailId) ?? 0);
+                            $qty = (float) ($detail['quantity'] ?? 0);
+                            return $shippedQty >= ($qty - 0.0001);
+                        });
                         $request->merge([
                             'statut' => $allItemsShipped ? 'completed' : 'ordered',
                         ]);
@@ -1891,6 +1922,7 @@ class SalesController extends BaseController
             : null;
         $sale_details['discount_from_points'] = $sale_data->discount_from_points ?? 0;
         $sale_details['has_delivered_items'] = app(SaleReturnEligibilityService::class)->hasDeliveredItems($sale_data);
+        $sale_details['has_unshipped_items'] = $this->hasUnshippedOrderItems($sale_data);
 
         if (SaleReturn::where('sale_id', $id)->where('deleted_at', '=', null)->exists()) {
             $sellReturn = SaleReturn::where('sale_id', $id)->where('deleted_at', '=', null)->first();
@@ -3293,18 +3325,41 @@ class SalesController extends BaseController
 
     // ------------- Show Form Edit Sale -----------\\
 
-    private function isUnshippedOrderSale(Sale $sale): bool
+    private function hasUnshippedOrderItems(Sale $sale): bool
     {
         if ($sale->statut !== 'ordered') {
             return false;
         }
 
         $shippingStatus = strtolower(trim((string) ($sale->shipping_status ?? '')));
-        if (in_array($shippingStatus, ['packed', 'shipped', 'delivered'], true)) {
+        if ($shippingStatus === 'delivered') {
             return false;
         }
 
-        return ! app(SaleReturnEligibilityService::class)->hasDeliveredItems($sale);
+        if (! Schema::hasTable('shipment_items')) {
+            return true;
+        }
+
+        $totalQty = (float) DB::table('sale_details')
+            ->where('sale_id', $sale->id)
+            ->sum('quantity');
+
+        if ($totalQty <= 0) {
+            return true;
+        }
+
+        $shippedQty = (float) DB::table('shipment_items')
+            ->join('shipments', 'shipments.id', '=', 'shipment_items.shipment_id')
+            ->where('shipments.sale_id', $sale->id)
+            ->whereNull('shipments.deleted_at')
+            ->sum('shipment_items.quantity');
+
+        return ($totalQty - $shippedQty) > 0.0001;
+    }
+
+    private function isUnshippedOrderSale(Sale $sale): bool
+    {
+        return $this->hasUnshippedOrderItems($sale);
     }
 
     private function authorizeSaleEdit(Request $request, Sale $sale): void
@@ -3667,8 +3722,34 @@ class SalesController extends BaseController
             $clients = Client::where('deleted_at', '=', null)->get(['id', 'name', 'phone']);
             $sales_agents = SalesAgent::where('deleted_at', '=', null)->get(['id', 'name']);
             $settings = Setting::where('deleted_at', '=', null)->first();
-            $itemsEditable = ! Schema::hasTable('shipment_items')
-                || ! ShipmentItem::whereIn('sale_detail_id', $Sale_data['details']->pluck('id'))->exists();
+            $shippedQtyByDetail = Schema::hasTable('shipment_items')
+                ? ShipmentItem::query()
+                    ->join('shipments', 'shipments.id', '=', 'shipment_items.shipment_id')
+                    ->whereNull('shipments.deleted_at')
+                    ->whereIn('shipment_items.sale_detail_id', $Sale_data['details']->pluck('id'))
+                    ->selectRaw('shipment_items.sale_detail_id, SUM(shipment_items.quantity) as shipped_qty')
+                    ->groupBy('shipment_items.sale_detail_id')
+                    ->pluck('shipped_qty', 'shipment_items.sale_detail_id')
+                    ->map(fn ($qty) => (float) $qty)
+                : collect();
+
+            $hasShippedItems = $shippedQtyByDetail->filter(fn ($qty) => $qty > 0.0001)->isNotEmpty();
+            $hasUnshippedItems = false;
+            foreach ($details as &$dRow) {
+                $shippedQty = (float) ($shippedQtyByDetail->get((int) ($dRow['id'] ?? 0)) ?? 0);
+                $lineQty = (float) ($dRow['quantity'] ?? 0);
+                $isShipped = $shippedQty > 0.0001;
+                $isFullyShipped = $isShipped && $shippedQty >= ($lineQty - 0.0001);
+                if (! $isFullyShipped) {
+                    $hasUnshippedItems = true;
+                }
+                $dRow['shipped_qty'] = $shippedQty;
+                $dRow['is_shipped'] = $isShipped;
+                $dRow['is_fully_shipped'] = $isFullyShipped;
+            }
+            unset($dRow);
+
+            $itemsEditable = ! $hasShippedItems || $hasUnshippedItems;
 
             return response()->json([
                 'details' => $details,
@@ -3679,6 +3760,7 @@ class SalesController extends BaseController
                 'discount_from_points' => $Sale_data->discount_from_points,
                 'point_to_amount_rate' => $settings->point_to_amount_rate,
                 'items_editable' => $itemsEditable,
+                'has_shipped_items' => $hasShippedItems,
             ]);
         }
 
