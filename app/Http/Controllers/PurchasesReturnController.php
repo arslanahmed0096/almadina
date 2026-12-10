@@ -1326,6 +1326,9 @@ class PurchasesReturnController extends BaseController
                     'quantity' => (float) $res->quantity,
                     'unit_cost' => (float) $res->unit_cost,
                     'credit_amount' => (float) $res->credit_amount,
+                    'bilty_number' => $res->bilty_number,
+                    'delivery_number' => $res->delivery_number,
+                    'vehicle_number' => $res->vehicle_number,
                     'notes' => $res->notes,
                     'resolved_at' => optional($res->resolved_at ?? $res->created_at)->toIso8601String(),
                     'product_name' => $res->product?->name ?? '',
@@ -1356,9 +1359,13 @@ class PurchasesReturnController extends BaseController
 
         $validated = $request->validate([
             'detail_id' => 'required|integer',
-            'action' => 'required|in:received_back,credited',
-            'quantity' => 'required|numeric|gt:0',
+            'action' => 'required|in:received_back,credited,accept_all',
+            'quantity' => 'nullable|numeric|gt:0',
             'unit_cost' => 'nullable|numeric|min:0',
+            'resolved_date' => 'nullable|date',
+            'bilty_number' => 'nullable|string|max:100',
+            'delivery_number' => 'nullable|string|max:100',
+            'vehicle_number' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:1000',
         ]);
 
@@ -1368,10 +1375,15 @@ class PurchasesReturnController extends BaseController
                 ->lockForUpdate()
                 ->findOrFail($validated['detail_id']);
 
-            $qty = (float) $validated['quantity'];
-            if ($qty > ((float) $detail->pending_qty + 0.0001)) {
+            $action = $validated['action'];
+            $isAcceptAll = $action === 'accept_all';
+            $qty = $isAcceptAll
+                ? (float) $detail->pending_qty
+                : (float) ($validated['quantity'] ?? 0);
+
+            if ($qty <= 0 || $qty > ((float) $detail->pending_qty + 0.0001)) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
-                    'quantity' => ['Quantity cannot exceed pending quantity ('.$detail->pending_qty.').'],
+                    'quantity' => ['Quantity must be greater than 0 and cannot exceed pending quantity ('.$detail->pending_qty.').'],
                 ]);
             }
 
@@ -1380,8 +1392,9 @@ class PurchasesReturnController extends BaseController
                 ? (float) $validated['unit_cost']
                 : (float) $detail->cost;
             $creditAmount = 0.0;
+            $storedAction = $isAcceptAll ? 'credited' : $action;
 
-            if ($validated['action'] === 'received_back') {
+            if ($storedAction === 'received_back') {
                 $detail->returned_back_qty = round((float) $detail->returned_back_qty + $qty, 4);
 
                 // Restore returned/repaired unit back into warehouse stock (no new purchase invoice needed)
@@ -1433,6 +1446,10 @@ class PurchasesReturnController extends BaseController
             }
             $order->save();
 
+            $resolvedAt = ! empty($validated['resolved_date'])
+                ? \Carbon\Carbon::parse($validated['resolved_date'])->setTimeFrom(now())
+                : now();
+
             return \App\Models\PurchaseReturnResolution::create([
                 'purchase_return_id' => $order->id,
                 'purchase_return_detail_id' => $detail->id,
@@ -1440,12 +1457,15 @@ class PurchasesReturnController extends BaseController
                 'product_id' => $detail->product_id,
                 'product_variant_id' => $detail->product_variant_id,
                 'user_id' => Auth::user()->id,
-                'action' => $validated['action'],
+                'action' => $storedAction,
                 'quantity' => $qty,
                 'unit_cost' => $unitCost,
                 'credit_amount' => $creditAmount,
+                'bilty_number' => $storedAction === 'received_back' ? ($validated['bilty_number'] ?? null) : null,
+                'delivery_number' => $storedAction === 'received_back' ? ($validated['delivery_number'] ?? null) : null,
+                'vehicle_number' => $storedAction === 'received_back' ? ($validated['vehicle_number'] ?? null) : null,
                 'notes' => $validated['notes'] ?? null,
-                'resolved_at' => now(),
+                'resolved_at' => $resolvedAt,
             ]);
         });
 

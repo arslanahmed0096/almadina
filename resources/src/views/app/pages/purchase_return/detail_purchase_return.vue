@@ -295,6 +295,7 @@
               <th>Action</th>
               <th>Qty</th>
               <th>Original Purchase</th>
+              <th>Receipt / Transport</th>
               <th>Credit Impact</th>
               <th>Notes</th>
             </tr>
@@ -324,6 +325,14 @@
                 </router-link>
                 <span v-else class="text-muted">—</span>
               </td>
+              <td class="small">
+                <template v-if="res.action === 'received_back' && (res.bilty_number || res.delivery_number || res.vehicle_number)">
+                  <div v-if="res.bilty_number"><strong>Bilty:</strong> {{ res.bilty_number }}</div>
+                  <div v-if="res.delivery_number"><strong>Delivery:</strong> {{ res.delivery_number }}</div>
+                  <div v-if="res.vehicle_number"><strong>Vehicle:</strong> {{ res.vehicle_number }}</div>
+                </template>
+                <span v-else class="text-muted">—</span>
+              </td>
               <td class="small font-weight-bold">
                 {{ res.credit_amount > 0 ? formatPriceWithSymbol(currentUser.currency, res.credit_amount, 2) : 'Rs 0.00 (Stock Restored)' }}
               </td>
@@ -340,6 +349,7 @@
     <!-- Resolve Pending Units Modal -->
     <b-modal
       id="Resolve_Pending_Modal"
+      size="lg"
       title="Resolve Pending Supplier Unit(s)"
       hide-footer
       centered
@@ -353,15 +363,26 @@
           </div>
         </div>
 
-        <b-form-group label="Resolution Action *">
-          <b-form-select
-            v-model="resolveForm.action"
-            :options="[
-              { value: 'received_back', text: 'Received Back into Warehouse Stock (Repaired / Replaced — Rs 0 Credit)' },
-              { value: 'credited', text: 'Supplier Kept & Credited (Adds to Return Credit Total)' }
-            ]"
-          />
-        </b-form-group>
+        <b-row>
+          <b-col md="8">
+            <b-form-group label="Resolution Action *">
+              <b-form-select
+                v-model="resolveForm.action"
+                @change="onResolveActionChange"
+                :options="[
+                  { value: 'received_back', text: 'Received Back into Warehouse Stock (Repaired / Replaced — Rs 0 Credit)' },
+                  { value: 'credited', text: 'Supplier Kept & Credited (Partial / Selected Qty)' },
+                  { value: 'accept_all', text: 'Supplier Accepted & Credited All Remaining Pending Items' }
+                ]"
+              />
+            </b-form-group>
+          </b-col>
+          <b-col md="4">
+            <b-form-group label="Date *">
+              <b-form-input type="date" v-model="resolveForm.resolved_date" />
+            </b-form-group>
+          </b-col>
+        </b-row>
 
         <b-row>
           <b-col sm="6">
@@ -371,11 +392,15 @@
                 min="0.01"
                 :max="resolveTarget.pending_qty"
                 step="1"
+                :disabled="resolveForm.action === 'accept_all'"
                 v-model.number="resolveForm.quantity"
               />
+              <small v-if="resolveForm.action === 'credited' && Number(resolveForm.quantity || 0) < Number(resolveTarget.pending_qty || 0)" class="text-muted">
+                Remaining {{ formatNumber(Number(resolveTarget.pending_qty || 0) - Number(resolveForm.quantity || 0), 2) }} unit(s) will stay Pending.
+              </small>
             </b-form-group>
           </b-col>
-          <b-col sm="6" v-if="resolveForm.action === 'credited'">
+          <b-col sm="6" v-if="resolveForm.action === 'credited' || resolveForm.action === 'accept_all'">
             <b-form-group label="Agreed Credit Price / Unit *">
               <b-form-input
                 type="number"
@@ -386,6 +411,43 @@
             </b-form-group>
           </b-col>
         </b-row>
+
+        <!-- Transport / Receipt Details (shown ONLY when Received Back into Stock) -->
+        <div
+          v-if="resolveForm.action === 'received_back'"
+          class="border rounded p-3 mb-3"
+          style="background: #f8f9fc; border-color: #e2e8f0 !important;"
+        >
+          <div class="small font-weight-bold mb-2" style="color: #1f2937;">
+            Received Back Transport Details
+          </div>
+          <b-row>
+            <b-col md="4">
+              <b-form-group label="Bilty Number" class="mb-2">
+                <b-form-input
+                  v-model="resolveForm.bilty_number"
+                  placeholder="Enter bilty no."
+                />
+              </b-form-group>
+            </b-col>
+            <b-col md="4">
+              <b-form-group label="Delivery Number" class="mb-2">
+                <b-form-input
+                  v-model="resolveForm.delivery_number"
+                  placeholder="Enter delivery / DN no."
+                />
+              </b-form-group>
+            </b-col>
+            <b-col md="4">
+              <b-form-group label="Vehicle Number" class="mb-2">
+                <b-form-input
+                  v-model="resolveForm.vehicle_number"
+                  placeholder="Enter vehicle no."
+                />
+              </b-form-group>
+            </b-col>
+          </b-row>
+        </div>
 
         <b-form-group label="Notes">
           <b-form-textarea
@@ -433,6 +495,10 @@ export default {
         action: "received_back",
         quantity: 1,
         unit_cost: 0,
+        resolved_date: new Date().toISOString().slice(0, 10),
+        bilty_number: "",
+        delivery_number: "",
+        vehicle_number: "",
         notes: ""
       },
       tax_summary: [],
@@ -559,12 +625,22 @@ export default {
       return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
     },
 
+    onResolveActionChange(val) {
+      if (val === "accept_all" && this.resolveTarget) {
+        this.resolveForm.quantity = Number(this.resolveTarget.pending_qty || 1);
+      }
+    },
+
     openResolveModal(detail) {
       this.resolveTarget = detail;
       this.resolveForm = {
         action: "received_back",
         quantity: Number(detail.pending_qty || 1),
         unit_cost: Number(detail.cost || 0),
+        resolved_date: new Date().toISOString().slice(0, 10),
+        bilty_number: "",
+        delivery_number: "",
+        vehicle_number: "",
         notes: ""
       };
       this.$bvModal.show("Resolve_Pending_Modal");
@@ -572,7 +648,10 @@ export default {
 
     submitResolvePending() {
       if (!this.resolveTarget) return;
-      const qty = Number(this.resolveForm.quantity || 0);
+      const isAcceptAll = this.resolveForm.action === "accept_all";
+      const qty = isAcceptAll
+        ? Number(this.resolveTarget.pending_qty || 0)
+        : Number(this.resolveForm.quantity || 0);
       if (qty <= 0 || qty > Number(this.resolveTarget.pending_qty || 0)) {
         this.makeToast("warning", "Enter a valid quantity within the pending amount.", this.$t("Warning"));
         return;
@@ -583,7 +662,11 @@ export default {
           detail_id: this.resolveTarget.id,
           action: this.resolveForm.action,
           quantity: qty,
-          unit_cost: this.resolveForm.action === "credited" ? Number(this.resolveForm.unit_cost || 0) : null,
+          unit_cost: this.resolveForm.action !== "received_back" ? Number(this.resolveForm.unit_cost || 0) : null,
+          resolved_date: this.resolveForm.resolved_date || null,
+          bilty_number: this.resolveForm.action === "received_back" ? (this.resolveForm.bilty_number || null) : null,
+          delivery_number: this.resolveForm.action === "received_back" ? (this.resolveForm.delivery_number || null) : null,
+          vehicle_number: this.resolveForm.action === "received_back" ? (this.resolveForm.vehicle_number || null) : null,
           notes: this.resolveForm.notes || null
         })
         .then(() => {

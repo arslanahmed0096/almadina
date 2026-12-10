@@ -19,6 +19,9 @@ class PurchaseReturnResolution extends Model
         'quantity',
         'unit_cost',
         'credit_amount',
+        'bilty_number',
+        'delivery_number',
+        'vehicle_number',
         'notes',
         'resolved_at',
     ];
