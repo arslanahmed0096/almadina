@@ -397,13 +397,13 @@ export default {
       branchLocked: false,
       selectedBranchId: null,
       priceSources: [
-        { value: "mrp_price", label: "Regular / MRP Price" },
-        { value: "company_rb_price", label: "Company RB Price" },
-        { value: "price", label: "Al-Madina Price" },
-        { value: "wholesale_price", label: "Wholesale Price" },
-        { value: "min_price", label: "Minimum Price" },
-        { value: "fix_price", label: "Fix Price" },
-        { value: "invoice_print_price", label: "Invoice Print Price" }
+        { value: "mrp_price", label: "Regular / MRP Price", text: "Regular / MRP Price" },
+        { value: "company_rb_price", label: "Company RB Price", text: "Company RB Price" },
+        { value: "price", label: "Al-Madina Price", text: "Al-Madina Price" },
+        { value: "wholesale_price", label: "Wholesale Price", text: "Wholesale Price" },
+        { value: "min_price", label: "Minimum Price", text: "Minimum Price" },
+        { value: "fix_price", label: "Fix Price", text: "Fix Price" },
+        { value: "invoice_print_price", label: "Invoice Print Price", text: "Invoice Print Price" }
       ],
       selectedItems: [],
       config: {

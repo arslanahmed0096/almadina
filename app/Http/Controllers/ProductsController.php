@@ -2981,7 +2981,11 @@ class ProductsController extends BaseController
     public function priceTagMeta(Request $request)
     {
         $user = $request->user('api');
-        if (! $user || (! $user->isSuperAdmin() && ! $user->hasPermission('barcode_view') && ! $user->hasPermission('products_view'))) {
+        $hasAccess = $user && (
+            $user->isSuperAdmin()
+            || $user->effectivePermissionNames()->intersect(['barcode_view', 'products_view'])->isNotEmpty()
+        );
+        if (! $hasAccess) {
             abort(403);
         }
 
@@ -3047,7 +3051,11 @@ class ProductsController extends BaseController
     public function priceTagSearch(Request $request)
     {
         $user = $request->user('api');
-        if (! $user || (! $user->isSuperAdmin() && ! $user->hasPermission('barcode_view') && ! $user->hasPermission('products_view'))) {
+        $hasAccess = $user && (
+            $user->isSuperAdmin()
+            || $user->effectivePermissionNames()->intersect(['barcode_view', 'products_view'])->isNotEmpty()
+        );
+        if (! $hasAccess) {
             abort(403);
         }
 
