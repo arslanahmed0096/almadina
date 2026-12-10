@@ -57,10 +57,28 @@
                   v-if="isStatusColumn(column.key)"
                   :class="['badge', 'badge-light-' + badgeVariant(value(row, column.key))]"
                 >{{ label(value(row, column.key)) }}</span>
+                <router-link
+                  v-else-if="(kind === 'gates' && (column.key === 'number' || column.key === 'purchase_order.number')) || (kind === 'orders' && column.key === 'number')"
+                  :to="detailUrl(row)"
+                  class="font-weight-bold text-primary"
+                >{{ value(row, column.key) }}</router-link>
                 <span v-else>{{ value(row, column.key) }}</span>
               </td>
               <td class="action-icons">
                 <router-link class="btn btn-sm btn-outline-primary action-icon" :to="detailUrl(row)" title="View" aria-label="View"><lucide-icon name="eye" /></router-link>
+                <b-button
+                  v-if="kind === 'orders' || kind === 'gates'"
+                  size="sm"
+                  variant="outline-info"
+                  class="action-icon ml-1"
+                  :disabled="downloadingPdfId === row.id"
+                  title="Download PDF"
+                  aria-label="Download PDF"
+                  @click="downloadPdf(row)"
+                >
+                  <span v-if="downloadingPdfId === row.id" class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                  <lucide-icon v-else name="file-text" />
+                </b-button>
                 <router-link
                   v-if="kind === 'gates' && row.can_edit"
                   class="btn btn-sm btn-outline-success action-icon ml-1"
@@ -114,7 +132,19 @@
           </tbody>
         </table>
       </div>
-      <b-pagination v-model="page" :total-rows="total" :per-page="limit" @change="load" />
+      <div class="d-flex flex-wrap justify-content-center align-items-center mt-3" style="gap: 16px;">
+        <div class="d-flex align-items-center">
+          <span class="small text-muted mr-2">Show</span>
+          <b-form-select
+            v-model.number="limit"
+            size="sm"
+            style="width: 78px;"
+            :options="[10, 20, 50, 100]"
+            @change="load(1)"
+          />
+        </div>
+        <b-pagination v-model="page" :total-rows="total" :per-page="limit" align="center" class="mb-0" @change="load" />
+      </div>
     </b-card>
 
     <!-- Sidebar Filter (matches All Sales filter drawer) -->
@@ -292,7 +322,8 @@ export default {
       tax_type: null
     },
     deletingGatePassId: null,
-    deletingPurchaseOrderId: null
+    deletingPurchaseOrderId: null,
+    downloadingPdfId: null
   }),
   computed: {
     ...mapGetters(['currentUserPermissions']),
@@ -573,6 +604,29 @@ export default {
         this.$bvToast.toast(message, { title: 'Delete failed', variant: 'danger', solid: true });
       } finally {
         this.deletingPurchaseOrderId = null;
+      }
+    },
+    async downloadPdf(row) {
+      this.downloadingPdfId = row.id;
+      const endpoint = this.kind === 'gates'
+        ? `procurement/gate-passes/${row.id}/pdf`
+        : `procurement/purchase-orders/${row.id}/pdf`;
+      const fallbackPrefix = this.kind === 'gates' ? 'GP-' : 'PO-';
+      try {
+        const response = await axios.get(endpoint, { responseType: 'blob' });
+        const url = URL.createObjectURL(response.data);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${row.number || (fallbackPrefix + row.id)}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        const message = this.errorMessage(error, 'Unable to download PDF.');
+        this.$bvToast.toast(message, { title: 'Download failed', variant: 'danger', solid: true });
+      } finally {
+        this.downloadingPdfId = null;
       }
     },
     detailUrl(row) {

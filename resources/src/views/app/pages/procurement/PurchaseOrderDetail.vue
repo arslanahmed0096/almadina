@@ -2,11 +2,27 @@
   <div class="main-content">
     <breadcumb :page="order ? order.number : 'Purchase Order'" folder="Procurement" />
     <div v-if="order">
-      <div class="d-flex flex-wrap mb-3">
-        <b-button v-if="order.status === 'draft' && can('purchase_orders_issue')" variant="success" class="mr-2" @click="issue">Issue PO</b-button>
-        <router-link v-if="order.status === 'draft' && can('purchase_orders_edit_draft')" class="btn btn-outline-primary mr-2" :to="'/app/procurement/purchase-orders/' + order.id + '/edit'">Edit</router-link>
-        <b-button class="mr-2" variant="outline-secondary" @click="downloadPdf">Download PDF</b-button>
-        <router-link v-if="canRecordGatePass" class="btn btn-primary" :to="'/app/procurement/purchase-orders/' + order.id + '/gate-pass'">Record Gate Pass</router-link>
+      <div class="d-flex flex-wrap align-items-center mb-3">
+        <router-link
+          class="btn mr-2 mb-1"
+          style="background: #4b5563; border-color: #4b5563; color: #ffffff;"
+          to="/app/procurement/purchase-orders"
+        >
+          <lucide-icon name="chevron-left" /> Back
+        </router-link>
+        <b-button
+          class="mr-2 mb-1"
+          style="background: #2563eb; border-color: #2563eb; color: #ffffff;"
+          :disabled="downloadingPdf"
+          @click="downloadPdf"
+        >
+          <span v-if="downloadingPdf" class="spinner-border spinner-border-sm mr-1" aria-hidden="true"></span>
+          <lucide-icon v-else name="file-text" class="mr-1" />
+          Download PDF
+        </b-button>
+        <b-button v-if="order.status === 'draft' && can('purchase_orders_issue')" variant="success" class="mr-2 mb-1" @click="issue">Issue PO</b-button>
+        <router-link v-if="order.status === 'draft' && can('purchase_orders_edit_draft')" class="btn btn-outline-primary mr-2 mb-1" :to="'/app/procurement/purchase-orders/' + order.id + '/edit'">Edit</router-link>
+        <router-link v-if="canRecordGatePass" class="btn btn-primary mb-1" :to="'/app/procurement/purchase-orders/' + order.id + '/gate-pass'">Record Gate Pass</router-link>
       </div>
 
       <b-row>
@@ -35,7 +51,7 @@
 import { mapGetters } from 'vuex';
 
 export default {
-  data: () => ({ order: null, progress: { totals: {}, lines: [] }, api: '/api/' }),
+  data: () => ({ order: null, progress: { totals: {}, lines: [] }, api: '/api/', downloadingPdf: false }),
   computed: {
     ...mapGetters(['currentUserPermissions']),
     canRecordGatePass() {
@@ -61,14 +77,27 @@ export default {
     load() { axios.get('procurement/purchase-orders/' + this.$route.params.id).then(response => { this.order = response.data.purchase_order; this.progress = response.data.progress; }); },
     issue() { axios.post('procurement/purchase-orders/' + this.order.id + '/issue').then(this.load); },
     downloadPdf() {
-      axios.get('procurement/purchase-orders/' + this.order.id + '/pdf', { responseType: 'blob' }).then(response => {
-        const url = URL.createObjectURL(response.data);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = this.order.number + '.pdf';
-        link.click();
-        URL.revokeObjectURL(url);
-      });
+      this.downloadingPdf = true;
+      axios
+        .get('procurement/purchase-orders/' + this.order.id + '/pdf', { responseType: 'blob' })
+        .then(response => {
+          const url = URL.createObjectURL(response.data);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = this.order.number + '.pdf';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+        })
+        .catch(() => {
+          this.$bvToast.toast('Unable to download Purchase Order PDF.', {
+            title: 'Download failed', variant: 'danger', solid: true
+          });
+        })
+        .finally(() => {
+          this.downloadingPdf = false;
+        });
     }
   }
 };

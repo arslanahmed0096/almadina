@@ -24,6 +24,8 @@
         :pagination-options="{
           enabled: true,
           mode: 'records',
+          perPageDropdown: [10, 20, 50, 100],
+          dropdownAllowAll: false,
           nextLabel: 'next',
           prevLabel: 'prev',
         }"
@@ -1875,3 +1877,19 @@ export default {
   }
 };
 </script>
+
+<style scoped>
+.main-content >>> .vgt-wrap__footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+}
+.main-content >>> .vgt-wrap__footer .footer__row-count,
+.main-content >>> .vgt-wrap__footer .footer__navigation {
+  float: none !important;
+  display: flex;
+  align-items: center;
+}
+</style>

@@ -3,7 +3,24 @@
     <breadcumb :page="pageTitle" folder="Procurement" />
 
     <b-card v-if="viewing && gate">
-      <div class="d-flex mb-3">
+      <div class="d-flex flex-wrap align-items-center mb-3">
+        <router-link
+          class="btn mr-2 mb-1"
+          style="background: #4b5563; border-color: #4b5563; color: #ffffff;"
+          to="/app/procurement/gate-passes"
+        >
+          <lucide-icon name="chevron-left" /> Back
+        </router-link>
+        <b-button
+          class="mr-2 mb-1"
+          style="background: #2563eb; border-color: #2563eb; color: #ffffff;"
+          :disabled="downloadingPdf"
+          @click="downloadPdf"
+        >
+          <span v-if="downloadingPdf" class="spinner-border spinner-border-sm mr-1" aria-hidden="true"></span>
+          <lucide-icon v-else name="file-text" class="mr-1" />
+          Download PDF
+        </b-button>
         <b-button v-if="['draft', 'pending_verification'].includes(gate.status) && can('gate_passes_confirm')" variant="success" class="mr-2" @click="confirm">Confirm receipt</b-button>
         <router-link
           v-if="gate.can_invoice && ['accepted', 'partially_accepted'].includes(gate.status) && can('Purchases_add')"
@@ -187,7 +204,7 @@ export default {
       order: null, gate: null, lines: [], file: null, ready: false, saving: false, api: '/api/',
       hasPurchaseOrder: true, loadingPurchaseOrder: false,
       meta: { providers: [], warehouses: [], purchase_orders: [] }, productsLoading: false, warehouseProducts: [], productFilter: [],
-      focused: false, searchInput: '', searchTimer: null, nextLineKey: 1,
+      focused: false, searchInput: '', searchTimer: null, nextLineKey: 1, downloadingPdf: false,
       form: {
         purchase_order_id: null, provider_id: null, warehouse_id: null,
         delivered_at: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16),
@@ -497,6 +514,23 @@ export default {
           .catch(error => this.toast(this.errorMessage(error, 'Could not update the Gate Pass.'), 'danger'))
           .finally(() => { this.saving = false; });
       });
+    },
+    downloadPdf() {
+      this.downloadingPdf = true;
+      axios
+        .get('procurement/gate-passes/' + this.gate.id + '/pdf', { responseType: 'blob' })
+        .then(response => {
+          const url = URL.createObjectURL(response.data);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = (this.gate.number || ('GP-' + this.gate.id)) + '.pdf';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+        })
+        .catch(() => this.toast('Unable to download Gate Pass PDF.', 'danger'))
+        .finally(() => { this.downloadingPdf = false; });
     },
     confirm() {
       axios.post('procurement/gate-passes/' + this.gate.id + '/confirm').then(this.loadGate)

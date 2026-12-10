@@ -505,6 +505,18 @@ class GatePassController extends Controller
         return Storage::disk('local')->download($gatePass->attachment_path, $gatePass->attachment_name);
     }
 
+    public function pdf(Request $request, GatePass $gatePass)
+    {
+        $this->permit($request, 'gate_passes_view');
+        $this->assertWarehouse($request, $gatePass->warehouse_id);
+        $gatePass->load(['provider', 'warehouse', 'purchaseOrder', 'items.purchaseOrderItem']);
+
+        return \Barryvdh\DomPDF\Facade\Pdf::loadView('pdf.gate_pass', [
+            'gatePass' => $gatePass,
+            'setting' => \App\Models\Setting::whereNull('deleted_at')->first(),
+        ])->setPaper('a4')->download($gatePass->number.'.pdf');
+    }
+
     private function storeAttachment(Request $request, GatePass $gatePass): void
     {
         if ($gatePass->attachment_path) {

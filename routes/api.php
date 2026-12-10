@@ -776,6 +776,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::delete('procurement/gate-passes/{gatePass}', [GatePassController::class, 'destroy']);
     Route::post('procurement/gate-passes/{gatePass}/attachment', [GatePassController::class, 'replaceAttachment']);
     Route::get('procurement/gate-passes/{gatePass}/attachment', [GatePassController::class, 'downloadAttachment']);
+    Route::get('procurement/gate-passes/{gatePass}/pdf', [GatePassController::class, 'pdf']);
     // Supplier invoices are recorded directly as Purchases from confirmed Gate Passes.
     // Historical standalone Supplier Invoice records remain readable below.
     Route::get('procurement/supplier-invoices', [SupplierInvoiceController::class, 'index']);
@@ -935,6 +936,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::post('returns/purchase/delete/by_selection', 'PurchasesReturnController@delete_by_selection');
     Route::get('returns/purchase/create_purchase_return/{id}', 'PurchasesReturnController@create_purchase_return');
     Route::get('returns/purchase/edit_purchase_return/{id}/{purchase_id}', 'PurchasesReturnController@edit_purchase_return');
+    Route::post('returns/purchase/{id}/resolve-pending', 'PurchasesReturnController@resolvePending');
 
     // ------------------------------- Payment Sale Returns --------------------------\\
     // --------------------------------------------------------------------------------\\

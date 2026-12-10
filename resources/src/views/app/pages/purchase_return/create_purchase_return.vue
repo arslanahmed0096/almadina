@@ -72,7 +72,7 @@
                         <tr>
                           <th scope="col">#</th>
                           <th scope="col">{{$t('ProductName')}}</th>
-                          <th scope="col">{{$t('Net_Unit_Cost')}}</th>
+                          <th scope="col">Return Unit Price</th>
                           <th scope="col">{{$t('qty_purchased')}}</th>
                           <th scope="col">{{$t('Current_stock')}}</th>
                           <th scope="col">{{$t('Qty_return')}}</th>
@@ -85,7 +85,7 @@
                         <tr v-if="details.length <= 0">
                           <td colspan="9">{{$t('NodataAvailable')}}</td>
                         </tr>
-                        <tr v-for="detail in details">
+                        <tr v-for="detail in details" :key="detail.detail_id">
                           <td>{{detail.detail_id}}</td>
                           <td>
                             <span>{{detail.code}}</span>
@@ -102,7 +102,25 @@
                             </div>
                           </td>
 
-                          <td>{{currentUser.currency}} {{formatNumber(detail.Net_cost, 3)}}</td>
+                          <td style="min-width: 140px;">
+                            <b-form-input
+                              size="sm"
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              v-model.number="detail.Unit_cost"
+                              @input="onReturnPriceChange(detail)"
+                            />
+                            <div class="small text-muted mt-1">
+                              Orig: {{currentUser.currency}} {{formatNumber(detail.original_cost, 2)}}
+                              <span
+                                v-if="Math.abs(Number(detail.Unit_cost || 0) - Number(detail.original_cost || 0)) > 0.009"
+                                :class="Number(detail.Unit_cost || 0) > Number(detail.original_cost || 0) ? 'text-success font-weight-bold' : 'text-danger font-weight-bold'"
+                              >
+                                ({{ Number(detail.Unit_cost || 0) > Number(detail.original_cost || 0) ? '+' : '' }}{{ formatNumber(Number(detail.Unit_cost || 0) - Number(detail.original_cost || 0), 2) }})
+                              </span>
+                            </div>
+                          </td>
                           <td>
                             <span
                               class="badge badge-outline-warning"
@@ -138,8 +156,8 @@
                               </b-input-group>
                             </div>
                           </td>
-                          <td>{{currentUser.currency}} {{formatNumber(detail.DiscountNet * detail.quantity, 2)}}</td>
-                          <td>{{currentUser.currency}} {{formatNumber(detail.taxe * detail.quantity , 2)}}</td>
+                          <td>{{currentUser.currency}} {{formatNumber(detail.DiscountNet * Number(detail.quantity || 0), 2)}}</td>
+                          <td>{{currentUser.currency}} {{formatNumber(detail.taxe * Number(detail.quantity || 0) , 2)}}</td>
                           <td>{{currentUser.currency}} {{detail.subtotal.toFixed(2)}}</td>
                         </tr>
                       </tbody>
@@ -390,6 +408,7 @@ export default {
           } else {
             this.details[i].quantity = detail.quantity;
           }
+          this.syncDispositionDefaults(this.details[i]);
           this.Calcul_Total();
           this.$forceUpdate();
         }
@@ -407,6 +426,7 @@ export default {
             this.makeToast("warning", this.$t("qty_return_is_greater_than_Quantity_Remaining"), this.$t("Warning"));
           } else {
             this.formatNumber(this.details[i].quantity++, 2);
+            this.syncDispositionDefaults(this.details[i]);
           }
         }
       }
@@ -428,6 +448,7 @@ export default {
             // this.details[i].quantity = 0;
           } else {
               this.formatNumber(this.details[i].quantity--, 2);
+              this.syncDispositionDefaults(this.details[i]);
             }
           }
         }
@@ -450,13 +471,57 @@ export default {
       return `${value[0]}.${formated}`;
     },
 
+    syncDispositionDefaults(detail) {
+      const qty = Math.max(0, Number(detail.quantity || 0));
+      this.$set(detail, "credited_qty", qty);
+      this.$set(detail, "returned_back_qty", 0);
+      this.$set(detail, "pending_qty", 0);
+    },
+
+    dispositionSum(detail) {
+      return Number(detail.credited_qty || 0) + Number(detail.returned_back_qty || 0) + Number(detail.pending_qty || 0);
+    },
+
+    dispositionMismatch(detail) {
+      const qty = Number(detail.quantity || 0);
+      if (qty <= 0) return false;
+      return Math.abs(this.dispositionSum(detail) - qty) > 0.0001;
+    },
+
+    onDispositionChange(detail) {
+      this.Calcul_Total();
+      this.$forceUpdate();
+    },
+
+    onReturnPriceChange(detail) {
+      const unitCost = Math.max(0, Number(detail.Unit_cost || 0));
+      let discountNet = 0;
+      if (String(detail.discount_Method) === "2") {
+        discountNet = Number(detail.discount || 0);
+      } else {
+        discountNet = (unitCost * Number(detail.discount || 0)) / 100;
+      }
+      const taxCost = (Number(detail.tax_percent || 0) * (unitCost - discountNet)) / 100;
+      detail.DiscountNet = discountNet;
+      if (String(detail.tax_method) === "1") {
+        detail.Net_cost = unitCost - discountNet;
+        detail.taxe = taxCost;
+      } else {
+        detail.Net_cost = unitCost - discountNet - taxCost;
+        detail.taxe = unitCost - detail.Net_cost - discountNet;
+      }
+      this.Calcul_Total();
+      this.$forceUpdate();
+    },
+
     //-----------------------------------------Calcul Total ------------------------------\\
     Calcul_Total() {
       this.total = 0;
       for (var i = 0; i < this.details.length; i++) {
-        var tax = this.details[i].taxe * this.details[i].quantity;
+        const qty = Number(this.details[i].quantity || 0);
+        var tax = this.details[i].taxe * qty;
         this.details[i].subtotal = parseFloat(
-          this.details[i].quantity * this.details[i].Net_cost + tax
+          qty * this.details[i].Net_cost + tax
         );
         this.total = parseFloat(this.total + this.details[i].subtotal);
       }
@@ -538,13 +603,10 @@ export default {
       } else {
         var count = 0;
         for (var i = 0; i < this.details.length; i++) {
-          if (
-            this.details[i].quantity != "" ||
-            this.details[i].quantity !== 0
-          ) {
+          const qty = Number(this.details[i].quantity || 0);
+          if (qty > 0) {
             count += 1;
           }
-         
         }
 
         if (count === 0) {
@@ -608,6 +670,7 @@ export default {
         .then(response => {
           this.details = response.data.details;
           this.purchase_return = response.data.purchase_return;
+          this.purchase_return.statut = "pending";
           this.purchase_return.date = new Date().toISOString().slice(0, 10);
           this.Calcul_Total();
           this.isLoading = false;

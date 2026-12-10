@@ -3037,12 +3037,12 @@ class ProductsController extends BaseController
             'branch_locked' => $branchLocked,
             'default_branch_id' => $branches->first()['id'] ?? null,
             'price_sources' => [
-                ['value' => 'mrp_price', 'label' => 'Regular / MRP Price'],
+                ['value' => 'fix_price', 'label' => 'Regular Price'],
+                ['value' => 'mrp_price', 'label' => 'MRP Price'],
                 ['value' => 'company_rb_price', 'label' => 'Company RB Price'],
                 ['value' => 'price', 'label' => 'Al-Madina Price'],
                 ['value' => 'wholesale_price', 'label' => 'Wholesale Price'],
                 ['value' => 'min_price', 'label' => 'Minimum Price'],
-                ['value' => 'fix_price', 'label' => 'Fix Price'],
                 ['value' => 'invoice_print_price', 'label' => 'Invoice Print Price'],
             ],
         ]);

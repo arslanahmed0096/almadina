@@ -85,18 +85,24 @@
           <b-row class="mt-3">
             <b-col md="12">
               <h5 class="font-weight-bold">{{$t('list_product_returns')}}</h5>
-              <div class="alert alert-danger">{{$t('products_refunded_alert')}}</div>
+              <div v-if="Number(purchase_return.total_pending_qty || 0) > 0" class="alert alert-warning no-print">
+                <strong>{{ formatNumber(purchase_return.total_pending_qty, 2) }} unit(s) pending with supplier.</strong>
+                Click <strong>Resolve</strong> on any pending item below to record units credited by the supplier or repaired/returned back to your warehouse stock.
+              </div>
+              <div v-else class="alert alert-danger">{{$t('products_refunded_alert')}}</div>
               <div class="table-responsive">
                 <table class="table table-hover table-md">
                   <thead class="bg-gray-300">
                     <tr>
                       <th scope="col">{{$t('ProductName')}}</th>
-                      <th scope="col">{{$t('Net_Unit_Cost')}}</th>
-                      <th scope="col">{{$t('Qty_return')}}</th>
-                      <th scope="col">{{$t('Unitcost')}}</th>
+                      <th scope="col">Return Price</th>
+                      <th scope="col">Sent</th>
+                      <th scope="col">Credited</th>
+                      <th scope="col">Returned Back</th>
+                      <th scope="col">Pending</th>
                       <th scope="col">{{$t('Discount')}}</th>
                       <th scope="col">{{$t('Tax')}}</th>
-                      <th scope="col">{{$t('SubTotal')}}</th>
+                      <th scope="col">Credit Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -108,15 +114,39 @@
                             <lucide-icon name="package" style="margin-right:3px;" />{{ $t('Batches') || 'Batches' }}
                           </span>
                         </td>
-                        <td>{{ formatPriceWithSymbol(currentUser.currency, detail.Net_cost, 3) }}</td>
+                        <td>
+                          <div>{{ formatPriceWithSymbol(currentUser.currency, detail.cost, 2) }}</div>
+                          <small
+                            v-if="detail.original_cost !== undefined && Math.abs(Number(detail.cost || 0) - Number(detail.original_cost || 0)) > 0.009"
+                            class="text-muted d-block"
+                          >
+                            Orig: {{ formatPriceWithSymbol(currentUser.currency, detail.original_cost, 2) }}
+                          </small>
+                        </td>
                         <td>{{formatNumber(detail.quantity,2)}} {{detail.unit_purchase}}</td>
-                        <td>{{ formatPriceWithSymbol(currentUser.currency, detail.cost, 2) }}</td>
+                        <td><span class="badge badge-success">{{formatNumber(detail.credited_qty,2)}}</span></td>
+                        <td><span class="badge badge-info">{{formatNumber(detail.returned_back_qty,2)}}</span></td>
+                        <td>
+                          <span v-if="Number(detail.pending_qty || 0) > 0" class="badge badge-warning mr-1">
+                            {{formatNumber(detail.pending_qty,2)}}
+                          </span>
+                          <span v-else class="text-muted">0</span>
+                          <b-button
+                            v-if="Number(detail.pending_qty || 0) > 0 && currentUserPermissions && currentUserPermissions.includes('Purchase_Returns_edit')"
+                            size="sm"
+                            variant="outline-primary"
+                            class="py-0 px-2 ml-1 no-print"
+                            @click="openResolveModal(detail)"
+                          >
+                            Resolve
+                          </b-button>
+                        </td>
                         <td>{{ formatPriceWithSymbol(currentUser.currency, detail.DiscountNet, 2) }}</td>
                         <td>{{ formatPriceWithSymbol(currentUser.currency, detail.taxe, 2) }}</td>
                         <td>{{ formatPriceWithSymbol(currentUser.currency, detail.total, 2) }}</td>
                       </tr>
                       <tr v-if="detail.is_batch_tracked && (detail.batches || []).length" :key="'b-' + dIdx" style="background:#ffffff;">
-                        <td colspan="7" style="padding:0; border-top:0;">
+                        <td colspan="9" style="padding:0; border-top:0;">
                           <div style="margin:6px 4px 12px 4px; border:1px solid #e0e7ff; border-radius:8px; overflow:hidden; background:#f8faff;">
                             <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 12px; background:#4f46e5; color:#fff;">
                               <div style="display:flex; align-items:center; gap:8px;">
@@ -243,6 +273,137 @@
         </div>
       </div>
     </b-card>
+
+    <!-- Supplier RMA / Pending Resolution History -->
+    <b-card v-if="!isLoading" class="mt-4 no-print">
+      <div class="d-flex justify-content-between align-items-center flex-wrap mb-3">
+        <h5 class="font-weight-bold mb-0" style="color: #111827;">
+          <lucide-icon name="history" class="mr-2" />Supplier Return &amp; Pending Resolution Log
+        </h5>
+        <span v-if="Number(purchase_return.total_pending_qty || 0) > 0" class="badge badge-warning px-2 py-1">
+          {{ formatNumber(purchase_return.total_pending_qty, 2) }} Unit(s) Pending with Supplier
+        </span>
+      </div>
+
+      <div v-if="resolutions.length" class="table-responsive">
+        <table class="table table-sm table-bordered mb-0">
+          <thead style="background: #f1f5f9; color: #1f2937;">
+            <tr>
+              <th>Date &amp; Time</th>
+              <th>Resolved By</th>
+              <th>Product</th>
+              <th>Action</th>
+              <th>Qty</th>
+              <th>Original Purchase</th>
+              <th>Credit Impact</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="res in resolutions" :key="'res-' + res.id">
+              <td class="small text-nowrap">{{ formatResolutionDate(res.resolved_at) }}</td>
+              <td class="small">
+                <strong>{{ res.resolved_by }}</strong>
+                <div v-if="res.resolved_by_role">
+                  <span class="badge badge-info">{{ res.resolved_by_role }}</span>
+                </div>
+              </td>
+              <td class="small">
+                <strong>{{ res.product_name }}</strong>
+                <div v-if="res.product_code" class="text-muted">{{ res.product_code }}</div>
+              </td>
+              <td>
+                <span class="badge" :class="res.action === 'received_back' ? 'badge-info' : 'badge-success'">
+                  {{ res.action === 'received_back' ? 'Received Back to Stock' : 'Credited by Supplier' }}
+                </span>
+              </td>
+              <td class="small font-weight-bold">{{ formatNumber(res.quantity, 2) }}</td>
+              <td class="small">
+                <router-link v-if="res.purchase_id" :to="'/app/purchases/detail/' + res.purchase_id">
+                  {{ res.purchase_ref || ('#' + res.purchase_id) }}
+                </router-link>
+                <span v-else class="text-muted">—</span>
+              </td>
+              <td class="small font-weight-bold">
+                {{ res.credit_amount > 0 ? formatPriceWithSymbol(currentUser.currency, res.credit_amount, 2) : 'Rs 0.00 (Stock Restored)' }}
+              </td>
+              <td class="small text-muted">{{ res.notes || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="text-center text-muted py-3 border rounded small" style="background: #f8f9fc; border-color: #e2e8f0 !important;">
+        No pending or returned-back resolutions recorded yet.
+      </div>
+    </b-card>
+
+    <!-- Resolve Pending Units Modal -->
+    <b-modal
+      id="Resolve_Pending_Modal"
+      title="Resolve Pending Supplier Unit(s)"
+      hide-footer
+      centered
+    >
+      <div v-if="resolveTarget">
+        <div class="border rounded p-2 mb-3 small" style="background: #f8f9fc; border-color: #e2e8f0 !important; color: #1f2937;">
+          <div><strong>{{ resolveTarget.name }}</strong> ({{ resolveTarget.code }})</div>
+          <div class="mt-1">
+            Pending with Supplier: <strong>{{ formatNumber(resolveTarget.pending_qty, 2) }} {{ resolveTarget.unit_purchase }}</strong>
+            · Original Purchase: <strong>{{ purchase_return.purchase_ref }}</strong>
+          </div>
+        </div>
+
+        <b-form-group label="Resolution Action *">
+          <b-form-select
+            v-model="resolveForm.action"
+            :options="[
+              { value: 'received_back', text: 'Received Back into Warehouse Stock (Repaired / Replaced — Rs 0 Credit)' },
+              { value: 'credited', text: 'Supplier Kept & Credited (Adds to Return Credit Total)' }
+            ]"
+          />
+        </b-form-group>
+
+        <b-row>
+          <b-col sm="6">
+            <b-form-group label="Quantity *">
+              <b-form-input
+                type="number"
+                min="0.01"
+                :max="resolveTarget.pending_qty"
+                step="1"
+                v-model.number="resolveForm.quantity"
+              />
+            </b-form-group>
+          </b-col>
+          <b-col sm="6" v-if="resolveForm.action === 'credited'">
+            <b-form-group label="Agreed Credit Price / Unit *">
+              <b-form-input
+                type="number"
+                min="0"
+                step="0.01"
+                v-model.number="resolveForm.unit_cost"
+              />
+            </b-form-group>
+          </b-col>
+        </b-row>
+
+        <b-form-group label="Notes">
+          <b-form-textarea
+            rows="2"
+            v-model="resolveForm.notes"
+            placeholder="e.g. Repaired under warranty and delivered back by supplier..."
+          />
+        </b-form-group>
+
+        <div class="d-flex justify-content-end" style="gap: 8px;">
+          <b-button variant="outline-secondary" @click="$bvModal.hide('Resolve_Pending_Modal')">Cancel</b-button>
+          <b-button variant="primary" :disabled="resolveSubmitting" @click="submitResolvePending">
+            <span v-if="resolveSubmitting" class="spinner-border spinner-border-sm mr-1"></span>
+            Confirm Resolution
+          </b-button>
+        </div>
+      </div>
+    </b-modal>
   </div>
 </template>
 
@@ -265,6 +426,15 @@ export default {
       isLoading: true,
       purchase_return: {},
       details: [],
+      resolutions: [],
+      resolveTarget: null,
+      resolveSubmitting: false,
+      resolveForm: {
+        action: "received_back",
+        quantity: 1,
+        unit_cost: 0,
+        notes: ""
+      },
       tax_summary: [],
       company: {},
       email: {
@@ -383,6 +553,59 @@ export default {
     },
 
 
+    formatResolutionDate(value) {
+      if (!value) return "";
+      const d = new Date(value);
+      return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+    },
+
+    openResolveModal(detail) {
+      this.resolveTarget = detail;
+      this.resolveForm = {
+        action: "received_back",
+        quantity: Number(detail.pending_qty || 1),
+        unit_cost: Number(detail.cost || 0),
+        notes: ""
+      };
+      this.$bvModal.show("Resolve_Pending_Modal");
+    },
+
+    submitResolvePending() {
+      if (!this.resolveTarget) return;
+      const qty = Number(this.resolveForm.quantity || 0);
+      if (qty <= 0 || qty > Number(this.resolveTarget.pending_qty || 0)) {
+        this.makeToast("warning", "Enter a valid quantity within the pending amount.", this.$t("Warning"));
+        return;
+      }
+      this.resolveSubmitting = true;
+      axios
+        .post(`returns/purchase/${this.$route.params.id}/resolve-pending`, {
+          detail_id: this.resolveTarget.id,
+          action: this.resolveForm.action,
+          quantity: qty,
+          unit_cost: this.resolveForm.action === "credited" ? Number(this.resolveForm.unit_cost || 0) : null,
+          notes: this.resolveForm.notes || null
+        })
+        .then(() => {
+          this.$bvModal.hide("Resolve_Pending_Modal");
+          this.makeToast(
+            "success",
+            this.resolveForm.action === "received_back"
+              ? "Unit(s) restored back into warehouse stock and logged against the original Purchase Invoice."
+              : "Unit(s) credited and added to the Purchase Return total.",
+            this.$t("Success")
+          );
+          this.Get_Details();
+        })
+        .catch(error => {
+          const msg = error?.response?.data?.message || "Could not resolve pending unit(s).";
+          this.makeToast("danger", msg, this.$t("Failed"));
+        })
+        .finally(() => {
+          this.resolveSubmitting = false;
+        });
+    },
+
     //----------------------------------- Get Details Product ------------------------------\\
     Get_Details() {
       let id = this.$route.params.id;
@@ -391,6 +614,7 @@ export default {
         .then(response => {
           this.purchase_return = response.data.purchase_return;
           this.details = response.data.details;
+          this.resolutions = response.data.resolutions || [];
           this.company = response.data.company;
           this.tax_summary = this.summarizeTaxes(response.data.taxes || []);
           this.isLoading = false;

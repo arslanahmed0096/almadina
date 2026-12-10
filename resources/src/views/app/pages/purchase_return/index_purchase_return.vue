@@ -124,6 +124,10 @@
               class="badge badge-outline-success"
             >{{$t('complete')}}</span>
             <span v-else class="badge badge-outline-info">{{$t('Pending')}}</span>
+            <span
+              v-if="Number(props.row.pending_qty || 0) > 0"
+              class="badge badge-warning ml-1"
+            >Pending: {{ formatNumber(props.row.pending_qty, 0) }}</span>
           </div>
 
           <div v-else-if="props.column.field == 'payment_status'">

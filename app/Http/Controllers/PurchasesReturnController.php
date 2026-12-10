@@ -124,9 +124,21 @@ class PurchasesReturnController extends BaseController
             ->orderBy($order, $dir)
             ->get();
 
-        foreach ($PurchaseReturn as $Purchase_Return) {
+        $returnIds = $PurchaseReturn->pluck('id')->all();
+        $rmaSums = ! empty($returnIds)
+            ? PurchaseReturnDetails::whereIn('purchase_return_id', $returnIds)
+                ->selectRaw('purchase_return_id, SUM(pending_qty) as pending_qty, SUM(credited_qty) as credited_qty, SUM(returned_back_qty) as returned_back_qty')
+                ->groupBy('purchase_return_id')
+                ->get()
+                ->keyBy('purchase_return_id')
+            : collect();
 
+        foreach ($PurchaseReturn as $Purchase_Return) {
+            $rma = $rmaSums->get($Purchase_Return->id);
             $item['id'] = $Purchase_Return->id;
+            $item['pending_qty'] = (float) ($rma->pending_qty ?? 0);
+            $item['credited_qty'] = (float) ($rma->credited_qty ?? 0);
+            $item['returned_back_qty'] = (float) ($rma->returned_back_qty ?? 0);
             $item['date'] = $Purchase_Return['date'].' '.$Purchase_Return['time'];
             $item['Ref'] = $Purchase_Return->Ref;
             $item['discount'] = $Purchase_Return->discount;
@@ -202,14 +214,44 @@ class PurchasesReturnController extends BaseController
 
             $order->save();
 
+            $isPendingReturn = strtolower((string) $order->statut) === 'pending';
+            if ($isPendingReturn) {
+                $order->GrandTotal = 0;
+                $order->save();
+            }
+
             $data = $request['details'];
             $persistedDetails = [];
             foreach ($data as $key => $value) {
+                $qty = (float) ($value['quantity'] ?? 0);
+                if ($qty <= 0) {
+                    continue;
+                }
                 $unit = Unit::where('id', $value['purchase_unit_id'])->first();
+
+                if ($isPendingReturn) {
+                    $creditedQty = 0.0;
+                    $returnedBackQty = 0.0;
+                    $pendingQty = $qty;
+                    $lineCreditTotal = 0.0;
+                } else {
+                    $creditedQty = $qty;
+                    $returnedBackQty = 0.0;
+                    $pendingQty = 0.0;
+                    $lineCreditTotal = (float) ($value['subtotal'] ?? 0);
+                }
+
+                $unitCost = max(0, (float) ($value['Unit_cost'] ?? 0));
+                $originalCost = isset($value['original_cost']) ? (float) $value['original_cost'] : $unitCost;
+
                 $persistedDetails[$key] = PurchaseReturnDetails::create([
                     'purchase_return_id' => $order->id,
-                    'quantity' => $value['quantity'],
-                    'cost' => $value['Unit_cost'],
+                    'quantity' => $qty,
+                    'credited_qty' => $creditedQty,
+                    'returned_back_qty' => $returnedBackQty,
+                    'pending_qty' => $pendingQty,
+                    'cost' => $unitCost,
+                    'original_cost' => $originalCost,
                     'purchase_unit_id' => $value['purchase_unit_id'],
                     'TaxNet' => $value['tax_percent'],
                     'tax_method' => $value['tax_method'],
@@ -217,11 +259,14 @@ class PurchasesReturnController extends BaseController
                     'discount_method' => $value['discount_Method'],
                     'product_id' => $value['product_id'],
                     'product_variant_id' => $value['product_variant_id'],
-                    'total' => $value['subtotal'],
+                    'total' => $lineCreditTotal,
                     'imei_number' => $value['imei_number'],
                 ]);
 
-                if ($order->statut == 'completed') {
+                // Always deduct stock for units physically sent out to the supplier
+                // (whether credited immediately or pending supplier confirmation/repair).
+                $stockOutQty = $creditedQty + $pendingQty;
+                if ($stockOutQty > 0) {
                     if ($value['product_variant_id'] !== null) {
 
                         $product_warehouse = product_warehouse::where('deleted_at', '=', null)
@@ -232,9 +277,9 @@ class PurchasesReturnController extends BaseController
 
                         if ($unit && $product_warehouse) {
                             if ($unit->operator == '/') {
-                                $product_warehouse->qte -= $value['quantity'] / $unit->operator_value;
+                                $product_warehouse->qte -= $stockOutQty / $unit->operator_value;
                             } else {
-                                $product_warehouse->qte -= $value['quantity'] * $unit->operator_value;
+                                $product_warehouse->qte -= $stockOutQty * $unit->operator_value;
                             }
 
                             $product_warehouse->save();
@@ -248,9 +293,9 @@ class PurchasesReturnController extends BaseController
 
                         if ($unit && $product_warehouse) {
                             if ($unit->operator == '/') {
-                                $product_warehouse->qte -= $value['quantity'] / $unit->operator_value;
+                                $product_warehouse->qte -= $stockOutQty / $unit->operator_value;
                             } else {
-                                $product_warehouse->qte -= $value['quantity'] * $unit->operator_value;
+                                $product_warehouse->qte -= $stockOutQty * $unit->operator_value;
                             }
 
                             $product_warehouse->save();
@@ -876,6 +921,9 @@ class PurchasesReturnController extends BaseController
             $data['id'] = $detail->id;
             $data['detail_id'] = $detail_id += 1;
             $data['quantity'] = 0;
+            $data['credited_qty'] = 0;
+            $data['returned_back_qty'] = 0;
+            $data['pending_qty'] = 0;
             $data['purchase_quantity'] = $detail->quantity;
             $data['product_id'] = $detail->product_id;
             $data['unitPurchase'] = $unit->ShortName;
@@ -893,6 +941,7 @@ class PurchasesReturnController extends BaseController
 
             $tax_cost = $detail->TaxNet * (($detail->cost - $data['DiscountNet']) / 100);
             $data['Unit_cost'] = $detail->cost;
+            $data['original_cost'] = $detail->cost;
             $data['tax_percent'] = $detail->TaxNet;
             $data['tax_method'] = $detail->tax_method;
             $data['discount'] = $detail->discount;
@@ -1062,6 +1111,7 @@ class PurchasesReturnController extends BaseController
 
             $tax_cost = $detail->TaxNet * (($detail->cost - $data['DiscountNet']) / 100);
             $data['Unit_cost'] = $detail->cost;
+            $data['original_cost'] = $detail->cost;
             $data['tax_percent'] = $detail->TaxNet;
             $data['tax_method'] = $detail->tax_method;
             $data['discount'] = $detail->discount;
@@ -1222,9 +1272,14 @@ class PurchasesReturnController extends BaseController
                 $data['name'] = $detail['product']['name'];
             }
 
+            $data['id'] = $detail->id;
             $data['quantity'] = $detail->quantity;
+            $data['credited_qty'] = (float) ($detail->credited_qty ?? $detail->quantity);
+            $data['returned_back_qty'] = (float) ($detail->returned_back_qty ?? 0);
+            $data['pending_qty'] = (float) ($detail->pending_qty ?? 0);
             $data['total'] = $detail->total;
             $data['cost'] = $detail->cost;
+            $data['original_cost'] = (float) ($detail->original_cost ?? $detail->cost);
             $data['unit_purchase'] = $unit->ShortName;
 
             if ($detail->discount_method == '2') {
@@ -1253,13 +1308,151 @@ class PurchasesReturnController extends BaseController
 
         $company = Setting::where('deleted_at', '=', null)->first();
 
+        $return_details['total_pending_qty'] = collect($details)->sum('pending_qty');
+        $resolutions = \App\Models\PurchaseReturnResolution::with(['product:id,name,code', 'purchase:id,Ref', 'user.roles'])
+            ->where('purchase_return_id', $Purchase_Return->id)
+            ->orderByDesc('id')
+            ->get()
+            ->map(function ($res) {
+                $userName = $res->user ? trim($res->user->firstname.' '.$res->user->lastname) : 'System';
+                $roleName = $res->user && $res->user->roles && $res->user->roles->first()
+                    ? $res->user->roles->first()->name
+                    : null;
+
+                return [
+                    'id' => $res->id,
+                    'detail_id' => $res->purchase_return_detail_id,
+                    'action' => $res->action,
+                    'quantity' => (float) $res->quantity,
+                    'unit_cost' => (float) $res->unit_cost,
+                    'credit_amount' => (float) $res->credit_amount,
+                    'notes' => $res->notes,
+                    'resolved_at' => optional($res->resolved_at ?? $res->created_at)->toIso8601String(),
+                    'product_name' => $res->product?->name ?? '',
+                    'product_code' => $res->product?->code ?? '',
+                    'purchase_id' => $res->purchase_id,
+                    'purchase_ref' => $res->purchase?->Ref ?? '',
+                    'resolved_by' => $userName ?: 'System',
+                    'resolved_by_role' => $roleName,
+                ];
+            })
+            ->values();
+
         return response()->json([
             'details' => $details,
             'purchase_return' => $return_details,
+            'resolutions' => $resolutions,
             'company' => $company,
             'taxes' => \App\Models\TransactionTaxSnapshot::where('transaction_type', 'purchase_return')->where('transaction_id', $id)->orderBy('priority')->get(),
         ]);
 
+    }
+
+    // ------------- Resolve Pending Supplier RMA Units -----------\\
+
+    public function resolvePending(Request $request, $id)
+    {
+        $this->authorizeForUser($request->user('api'), 'update', PurchaseReturn::class);
+
+        $validated = $request->validate([
+            'detail_id' => 'required|integer',
+            'action' => 'required|in:received_back,credited',
+            'quantity' => 'required|numeric|gt:0',
+            'unit_cost' => 'nullable|numeric|min:0',
+            'notes' => 'nullable|string|max:1000',
+        ]);
+
+        $resolution = \DB::transaction(function () use ($validated, $id) {
+            $order = PurchaseReturn::whereNull('deleted_at')->lockForUpdate()->findOrFail($id);
+            $detail = PurchaseReturnDetails::where('purchase_return_id', $order->id)
+                ->lockForUpdate()
+                ->findOrFail($validated['detail_id']);
+
+            $qty = (float) $validated['quantity'];
+            if ($qty > ((float) $detail->pending_qty + 0.0001)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'quantity' => ['Quantity cannot exceed pending quantity ('.$detail->pending_qty.').'],
+                ]);
+            }
+
+            $detail->pending_qty = max(0, round((float) $detail->pending_qty - $qty, 4));
+            $unitCost = isset($validated['unit_cost']) && $validated['unit_cost'] !== null
+                ? (float) $validated['unit_cost']
+                : (float) $detail->cost;
+            $creditAmount = 0.0;
+
+            if ($validated['action'] === 'received_back') {
+                $detail->returned_back_qty = round((float) $detail->returned_back_qty + $qty, 4);
+
+                // Restore returned/repaired unit back into warehouse stock (no new purchase invoice needed)
+                $unit = $detail->purchase_unit_id
+                    ? Unit::where('id', $detail->purchase_unit_id)->first()
+                    : optional(Product::with('unitPurchase')->find($detail->product_id))->unitPurchase;
+
+                $pwQuery = product_warehouse::whereNull('deleted_at')
+                    ->where('warehouse_id', $order->warehouse_id)
+                    ->where('product_id', $detail->product_id);
+                if ($detail->product_variant_id !== null) {
+                    $pwQuery->where('product_variant_id', $detail->product_variant_id);
+                } else {
+                    $pwQuery->whereNull('product_variant_id');
+                }
+                $product_warehouse = $pwQuery->first();
+
+                if ($product_warehouse) {
+                    if ($unit && $unit->operator == '/') {
+                        $product_warehouse->qte += $qty / $unit->operator_value;
+                    } elseif ($unit) {
+                        $product_warehouse->qte += $qty * $unit->operator_value;
+                    } else {
+                        $product_warehouse->qte += $qty;
+                    }
+                    $product_warehouse->save();
+                }
+            } else {
+                $detail->credited_qty = round((float) $detail->credited_qty + $qty, 4);
+                $creditAmount = round($qty * $unitCost, 2);
+                $detail->total = round((float) $detail->total + $creditAmount, 2);
+                $order->GrandTotal = round((float) $order->GrandTotal + $creditAmount, 2);
+
+                if ((float) $order->paid_amount >= ((float) $order->GrandTotal - 0.01)) {
+                    $order->payment_statut = 'paid';
+                } elseif ((float) $order->paid_amount > 0) {
+                    $order->payment_statut = 'partial';
+                } else {
+                    $order->payment_statut = 'unpaid';
+                }
+            }
+
+            $detail->save();
+
+            // Automatically mark Purchase Return completed once all pending units are resolved
+            $remainingPending = (float) PurchaseReturnDetails::where('purchase_return_id', $order->id)->sum('pending_qty');
+            if ($remainingPending <= 0.0001) {
+                $order->statut = 'completed';
+            }
+            $order->save();
+
+            return \App\Models\PurchaseReturnResolution::create([
+                'purchase_return_id' => $order->id,
+                'purchase_return_detail_id' => $detail->id,
+                'purchase_id' => $order->purchase_id,
+                'product_id' => $detail->product_id,
+                'product_variant_id' => $detail->product_variant_id,
+                'user_id' => Auth::user()->id,
+                'action' => $validated['action'],
+                'quantity' => $qty,
+                'unit_cost' => $unitCost,
+                'credit_amount' => $creditAmount,
+                'notes' => $validated['notes'] ?? null,
+                'resolved_at' => now(),
+            ]);
+        });
+
+        return response()->json([
+            'success' => true,
+            'resolution' => $resolution,
+        ]);
     }
 
     // ------------- Purchase Return PDF-----------\\

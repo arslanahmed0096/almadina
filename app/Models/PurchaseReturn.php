@@ -62,4 +62,9 @@ class PurchaseReturn extends Model
     {
         return $this->hasMany('App\Models\PaymentPurchaseReturns');
     }
+
+    public function resolutions()
+    {
+        return $this->hasMany(PurchaseReturnResolution::class, 'purchase_return_id');
+    }
 }
