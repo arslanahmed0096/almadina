@@ -1255,6 +1255,20 @@
                                 <span class="checkmark"></span>
                               </label>
                             </b-col>
+
+                            <!-- Sale Payment Due Notifications -->
+                            <b-col md="12">
+                              <label class="checkbox checkbox-outline-primary">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  v-model="permissions"
+                                  value="notify_sale_payment_due"
+                                >
+                                <span>Sale Payment Due Notifications</span>
+                                <span class="checkmark"></span>
+                              </label>
+                            </b-col>
                             <!--Sales Delete -->
                             <b-col md="6">
                               <label class="checkbox checkbox-outline-primary">
@@ -1734,6 +1748,20 @@
                                   value="payment_purchases_view"
                                 >
                                 <span>Show Payments</span>
+                                <span class="checkmark"></span>
+                              </label>
+                            </b-col>
+
+                            <!-- Supplier Payment Due Notifications -->
+                            <b-col md="12">
+                              <label class="checkbox checkbox-outline-primary">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  v-model="permissions"
+                                  value="notify_supplier_payment_due"
+                                >
+                                <span>Supplier Payment Due Notifications</span>
                                 <span class="checkmark"></span>
                               </label>
                             </b-col>

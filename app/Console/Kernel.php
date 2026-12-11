@@ -20,6 +20,7 @@ class Kernel extends ConsoleKernel
         'App\\Console\\Commands\\WooCommercePushProducts',
         'App\\Console\\Commands\\NotifyOverduePurchaseOrders',
         'App\\Console\\Commands\\NotifyPurchasePaymentDue',
+        'App\\Console\\Commands\\NotifyDuePayments',
     ];
 
     /**
@@ -34,13 +35,22 @@ class Kernel extends ConsoleKernel
 
         $schedule->command('assets:check-validation-due')->daily();
 
+        $notificationTimezone = env('APP_TIMEZONE') ?: 'Asia/Karachi';
+
         $schedule->command('invoices:send-overdue-credit-reminders')
-            ->dailyAt('08:00')
+            ->dailyAt('07:00')
+            ->timezone($notificationTimezone)
             ->withoutOverlapping();
 
-        $schedule->command('procurement:notify-overdue')->dailyAt('08:15')->withoutOverlapping();
+        $schedule->command('purchases:notify-payment-due')
+            ->dailyAt('07:00')
+            ->timezone($notificationTimezone)
+            ->withoutOverlapping();
 
-        $schedule->command('purchases:notify-payment-due')->dailyAt('08:30')->withoutOverlapping();
+        $schedule->command('procurement:notify-overdue')
+            ->dailyAt('07:05')
+            ->timezone($notificationTimezone)
+            ->withoutOverlapping();
 
         $schedule->call(function () {
             UserLoginSession::purgeExpiredHistory();

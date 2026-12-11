@@ -274,6 +274,7 @@ class SalesController extends BaseController
             $item['credit_status'] = $creditService->creditStatus($Sale);
             $item['has_delivered_items'] = $returnEligibilityService->hasDeliveredItems($Sale);
             $item['has_unshipped_items'] = $this->hasUnshippedOrderItems($Sale);
+            $item['has_shipments'] = $Sale->details->contains(fn ($d) => $d->shipmentItem !== null);
 
             $sellReturn = $saleReturnsBySaleId->get($Sale['id']);
             if ($sellReturn) {
@@ -1489,6 +1490,182 @@ class SalesController extends BaseController
             'success' => true,
             'sale_id' => $sale->id,
             'qbo_sync' => $qboSync,
+        ]);
+    }
+
+    // ------------- MOVE SALE TO SALE ORDER -----------\\
+
+    public function moveToOrder(Request $request, $id)
+    {
+        $user = $request->user('api') ?: Auth::user();
+        $isSuperAdmin = (int) ($user->role_id ?? 0) === 1;
+        $canMove = $isSuperAdmin
+            || $user->effectivePermissionNames()->intersect(['Sales_edit', 'Sales_edit_order', 'Sales_add'])->isNotEmpty();
+
+        if (! $canMove) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not authorized to move this sale to a Sale Order.',
+            ], 403);
+        }
+
+        $sale = Sale::with(['details.product', 'details.shipmentItem'])
+            ->whereNull('deleted_at')
+            ->findOrFail($id);
+
+        if (! $user->is_all_warehouses) {
+            $warehouses_id = UserWarehouse::where('user_id', $user->id)
+                ->pluck('warehouse_id')
+                ->toArray();
+
+            if (empty($sale->warehouse_id) || ! in_array($sale->warehouse_id, $warehouses_id)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'You are not allowed to access this sale (warehouse restriction).',
+                ], 403);
+            }
+        }
+
+        if (! $user->hasRecordView()) {
+            $this->authorizeForUser($user, 'check_record', $sale);
+        }
+
+        $result = \DB::transaction(function () use ($id, $user) {
+            $current = Sale::with(['details.product', 'details.shipmentItem'])
+                ->whereNull('deleted_at')
+                ->lockForUpdate()
+                ->findOrFail($id);
+
+            if ($current->statut === 'ordered') {
+                throw ValidationException::withMessages([
+                    'sale' => ['This sale is already a Sale Order.'],
+                ]);
+            }
+
+            if (\App\Models\SaleReturn::where('sale_id', $current->id)->whereNull('deleted_at')->exists()) {
+                throw ValidationException::withMessages([
+                    'sale' => ['Cannot move a sale with an existing Sale Return to a Sale Order.'],
+                ]);
+            }
+
+            $hasShipments = Shipment::where('sale_id', $current->id)->whereNull('deleted_at')->exists()
+                || $current->details->contains(fn ($d) => $d->shipmentItem !== null);
+
+            if ($hasShipments) {
+                throw ValidationException::withMessages([
+                    'sale' => ['Cannot move a sale that already has shipments to a Sale Order.'],
+                ]);
+            }
+
+            $previousStatut = (string) $current->statut;
+            $wasCompleted = ($previousStatut === 'completed');
+
+            if ($wasCompleted) {
+                // Restore warehouse stock deducted when this sale was completed
+                foreach ($current->details as $d) {
+                    $product = $d->product;
+                    if (! $product || ($product->type ?? null) === 'is_service') {
+                        continue;
+                    }
+
+                    $unit = $d->sale_unit_id
+                        ? Unit::find($d->sale_unit_id)
+                        : optional($product->unitSale);
+
+                    $qty = (float) $d->quantity;
+                    $opv = max((float) ($unit->operator_value ?? 1), 1);
+                    $addQ = ($unit && $unit->operator === '/') ? ($qty / $opv) : ($qty * $opv);
+
+                    $pw = product_warehouse::whereNull('deleted_at')
+                        ->where('warehouse_id', $current->warehouse_id)
+                        ->where('product_id', $d->product_id)
+                        ->when(
+                            $d->product_variant_id !== null,
+                            fn ($q) => $q->where('product_variant_id', $d->product_variant_id),
+                            fn ($q) => $q->whereNull('product_variant_id')
+                        )
+                        ->first();
+
+                    if ($pw && $unit) {
+                        $pw->qte = max(0, (float) $pw->qte + $addQ);
+                        $pw->save();
+                    }
+                }
+
+                // Reverse batch consumption if supported
+                $batchService = app(BatchService::class);
+                if ($batchService->isSupported()) {
+                    $batchService->reverseForSaleDetails($current->details);
+                }
+
+                // Reverse loyalty points awarded/consumed on completion
+                $client = Client::find($current->client_id);
+                if ($client) {
+                    $used_points = (int) ($current->used_points ?? 0);
+                    $earned_points = (int) ($current->earned_points ?? 0);
+
+                    if ($used_points > 0) {
+                        $client->increment('points', $used_points);
+                    }
+                    if ($earned_points > 0) {
+                        $client->update(['points' => max(0, (int) $client->points - $earned_points)]);
+                    }
+                }
+
+                // Reverse commissions: delete unpaid accruals so they re-accrue cleanly when shipped later;
+                // otherwise post a cancellation reversal.
+                $commissionEntries = \App\Models\EmployeeCommissionEntry::where('sale_id', $current->id)->get();
+                if ($commissionEntries->isNotEmpty()) {
+                    $allUnpaidAccruals = $commissionEntries->every(
+                        fn ($e) => $e->entry_type === 'accrual' && $e->status === 'accrued'
+                    );
+                    if ($allUnpaidAccruals) {
+                        \App\Models\EmployeeCommissionEntry::where('sale_id', $current->id)->delete();
+                    } else {
+                        app(\App\Services\BranchCommissionService::class)->reverseForCancellation($current);
+                    }
+                }
+            }
+
+            // Convert to Sale Order while keeping all existing payments intact
+            $current->statut = 'ordered';
+            $current->shipping_status = null;
+            if ($wasCompleted) {
+                $current->used_points = 0;
+                $current->earned_points = 0;
+                $current->discount_from_points = 0;
+            }
+            $current->save();
+
+            \App\Models\SaleItemChange::create([
+                'sale_id' => $current->id,
+                'sale_detail_id' => null,
+                'user_id' => $user->id,
+                'action' => 'moved_to_order',
+                'old_values' => [
+                    'name' => 'Sale Status: ' . ucfirst($previousStatut),
+                    'statut' => $previousStatut,
+                ],
+                'new_values' => [
+                    'name' => 'Sale Order (Ordered)' . ($wasCompleted ? ' — Stock Restored' : ''),
+                    'statut' => 'ordered',
+                    'stock_restored' => $wasCompleted,
+                ],
+            ]);
+
+            return [
+                'sale' => $current,
+                'stock_restored' => $wasCompleted,
+            ];
+        }, 10);
+
+        return response()->json([
+            'success' => true,
+            'message' => $result['stock_restored']
+                ? 'Sale moved to Sale Order. Warehouse stock has been restored and existing payments were kept.'
+                : 'Sale moved to Sale Order. Existing payments were kept.',
+            'sale_id' => $result['sale']->id,
+            'statut' => $result['sale']->statut,
         ]);
     }
 

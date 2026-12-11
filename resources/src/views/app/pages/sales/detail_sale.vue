@@ -710,6 +710,7 @@ export default {
       if (action === "product_replaced") return "Replaced";
       if (action === "product_removed") return "Removed";
       if (action === "product_added") return "Added";
+      if (action === "moved_to_order") return "Moved to Sale Order";
       return action || "Changed";
     },
 
@@ -717,6 +718,7 @@ export default {
       if (action === "product_replaced") return "badge-warning";
       if (action === "product_removed") return "badge-danger";
       if (action === "product_added") return "badge-success";
+      if (action === "moved_to_order") return "badge-info";
       return "badge-secondary";
     },
 

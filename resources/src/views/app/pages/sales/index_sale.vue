@@ -97,6 +97,15 @@
                 </b-dropdown-item>
 
                 <b-dropdown-item
+                  title="Move to Sale Order"
+                  v-if="canMoveToOrder(props.row)"
+                  @click="Move_To_Order(props.row)"
+                >
+                  <lucide-icon class="nav-icon font-weight-bold mr-2" name="receipt" />
+                  Move to Sale Order
+                </b-dropdown-item>
+
+                <b-dropdown-item
                   title="Sell Return"
                   v-if="currentUserPermissions.includes('Sale_Returns_add') && props.row.sale_has_return == 'no' && (props.row.statut == 'completed' || props.row.has_delivered_items)"
                   :to="'/app/sales/sale_return/'+props.row.id"
@@ -2533,6 +2542,71 @@ export default {
       return !["packed", "shipped", "delivered"].includes(shipStatus) && !sale.has_delivered_items;
     },
 
+    canMoveToOrder(sale) {
+      if (!sale || sale.sale_has_return !== "no") return false;
+      if (sale.statut === "ordered") return false;
+      if (sale.has_shipments) return false;
+      if (!Array.isArray(this.currentUserPermissions)) return false;
+      return (
+        this.currentUserPermissions.includes("Sales_edit") ||
+        this.currentUserPermissions.includes("Sales_edit_order") ||
+        this.currentUserPermissions.includes("Sales_add")
+      );
+    },
+
+    Move_To_Order(sale) {
+      if (!sale || !sale.id) return;
+      const isCompleted = sale.statut === "completed";
+      const paidAmount = Number(String(sale.paid_amount == null ? 0 : sale.paid_amount).replace(/,/g, "")) || 0;
+      const paymentNote = paidAmount > 0
+        ? ` The existing payment of ${this.currentUser.currency} ${this.formatNumber(paidAmount, 2)} will be kept as advance payment on this Sale Order.`
+        : " Any future payment can be added to the Sale Order.";
+      const stockNote = isCompleted
+        ? " Warehouse stock deducted for this sale will be restored until the items are shipped."
+        : "";
+
+      this.$swal({
+        title: `Move ${sale.Ref || "Sale"} to Sale Order?`,
+        text: `This sale will be converted to a Sale Order (Ordered).${stockNote}${paymentNote}`,
+        type: "warning",
+        showCancelButton: true,
+        confirmButtonColor: "#3085d6",
+        cancelButtonColor: "#d33",
+        cancelButtonText: this.$t("Delete_cancelButtonText") || "Cancel",
+        confirmButtonText: "Yes, Move to Sale Order"
+      }).then(result => {
+        if (result.value) {
+          NProgress.start();
+          NProgress.set(0.1);
+          axios
+            .post(`sales/${sale.id}/move-to-order`)
+            .then(response => {
+              this.$swal(
+                "Moved to Sale Order",
+                (response.data && response.data.message) || "Sale has been moved to Sale Order.",
+                "success"
+              );
+              this.Get_Sales(this.serverParams.page);
+            })
+            .catch(error => {
+              const msg =
+                (error && error.response && error.response.data && error.response.data.message) ||
+                (error &&
+                  error.response &&
+                  error.response.data &&
+                  error.response.data.errors &&
+                  Object.values(error.response.data.errors)[0] &&
+                  Object.values(error.response.data.errors)[0][0]) ||
+                "Failed to move sale to Sale Order.";
+              this.makeToast("danger", msg, this.$t("Failed"));
+            })
+            .finally(() => {
+              NProgress.done();
+            });
+        }
+      });
+    },
+
     Show_Change_Log(saleId) {
       this.changeLogData = null;
       this.changeLogLoading = true;
@@ -2561,6 +2635,7 @@ export default {
       if (action === "product_replaced") return "Item Replaced";
       if (action === "product_added") return "Item Added";
       if (action === "product_removed") return "Item Removed";
+      if (action === "moved_to_order") return "Moved to Sale Order";
       return action || "Changed";
     },
 
@@ -2568,6 +2643,7 @@ export default {
       if (action === "product_replaced") return "badge-warning";
       if (action === "product_added") return "badge-success";
       if (action === "product_removed") return "badge-danger";
+      if (action === "moved_to_order") return "badge-info";
       return "badge-secondary";
     },
 

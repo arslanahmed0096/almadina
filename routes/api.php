@@ -817,6 +817,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     // ------------------------------------------------------------------\\
 
     Route::get('sales/{id}/change-log', 'SalesController@changeLog');
+    Route::post('sales/{id}/move-to-order', 'SalesController@moveToOrder');
     Route::resource('sales', 'SalesController');
     Route::get('get_import_sales', 'SalesController@get_import_sales');
     Route::post('store_import_sales', 'SalesController@store_import_sales');
