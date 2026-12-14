@@ -791,6 +791,16 @@
 
           <li
             class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('products_edit') || currentUserPermissions.includes('products_add'))"
+          >
+            <router-link class to="/app/products/bulk-images">
+              <lucide-icon class="nav-icon" name="image" />
+              <span class="item-name">Bulk Product Images</span>
+            </router-link>
+          </li>
+
+          <li
+            class="nav-item"
             v-if="currentUserPermissions && currentUserPermissions.includes('count_stock')"
           >
             <router-link class to="/app/products/count_stock">
@@ -1506,6 +1516,16 @@
           data-parent="People"
           :class="{ 'd-block': selectedParentMenu == 'People' }"
         >
+          <li
+            class="nav-item"
+            v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')"
+          >
+            <router-link class to="/app/People/customer-balance-dashboard">
+              <lucide-icon class="nav-icon" name="bar-chart-2" />
+              <span class="item-name">Customer Balance Dashboard</span>
+            </router-link>
+          </li>
+
           <li
             class="nav-item"
             v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')"

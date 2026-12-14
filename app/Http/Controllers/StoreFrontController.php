@@ -452,8 +452,9 @@ class StoreFrontController extends Controller
             }
 
             $soldByProduct = $soldQuery
+                ->select('sale_details.product_id', DB::raw('SUM(sale_details.quantity) as total_sold'))
                 ->groupBy('sale_details.product_id')
-                ->pluck(DB::raw('SUM(sale_details.quantity)'), 'sale_details.product_id');
+                ->pluck('total_sold', 'product_id');
 
             foreach ($dealProducts as $product) {
                 $product->sold_quantity = (float) ($soldByProduct[$product->id] ?? 0);
@@ -508,9 +509,18 @@ class StoreFrontController extends Controller
         // Editorial homepage content backed by existing catalog and branch data.
         // Brand artwork is optional; the view falls back to an accessible wordmark.
         $trustedBrands = Brand::query()
-            ->orderBy('name')
+            ->leftJoin('products', function ($join) {
+                $join->on('products.brand_id', '=', 'brands.id')
+                    ->whereNull('products.deleted_at')
+                    ->where('products.is_active', 1);
+            })
+            ->whereNull('brands.deleted_at')
+            ->select('brands.id', 'brands.name', 'brands.image', DB::raw('COUNT(products.id) as products_count'))
+            ->groupBy('brands.id', 'brands.name', 'brands.image')
+            ->orderByDesc('products_count')
+            ->orderBy('brands.name')
             ->take(12)
-            ->get(['id', 'name', 'image']);
+            ->get(['brands.id', 'brands.name', 'brands.image']);
 
         $storeBranches = Warehouse::query()
             ->whereNull('deleted_at')

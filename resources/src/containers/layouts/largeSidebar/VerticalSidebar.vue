@@ -141,6 +141,12 @@
             </a>
             <ul class="submenu" v-if="openMenus.includes('People') && !isCollapsed">
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')">
+                <router-link to="/app/People/customer-balance-dashboard" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="bar-chart-2" />
+                  <span>Customer Balance Dashboard</span>
+                </router-link>
+              </li>
+              <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')">
                 <router-link to="/app/People/Customers" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="shield-check" />
                   <span>{{ $t('Customers') }}</span>
@@ -292,6 +298,12 @@
                 <router-link to="/app/products/price-tags" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="tag" />
                   <span>Price Tags</span>
+                </router-link>
+              </li>
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('products_edit') || currentUserPermissions.includes('products_add'))">
+                <router-link to="/app/products/bulk-images" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="image" />
+                  <span>Bulk Product Images</span>
                 </router-link>
               </li>
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('count_stock')">

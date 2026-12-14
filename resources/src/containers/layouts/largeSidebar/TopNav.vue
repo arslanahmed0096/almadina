@@ -16,6 +16,18 @@
     <div style="margin: auto"></div>
 
     <div class="header-part-right nav-right">
+      <!-- Visit Website Link -->
+      <a
+        href="/"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="btn btn-outline-primary btn-sm d-inline-flex align-items-center"
+        title="Visit to Website"
+      >
+        <lucide-icon name="globe" class="mr-1" />
+        <span class="btn-text">Visit to Website</span>
+      </a>
+
       <!-- POS Link -->
       <router-link 
         v-if="currentUserPermissions && currentUserPermissions.includes('Pos_view')"

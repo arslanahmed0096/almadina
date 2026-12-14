@@ -172,6 +172,15 @@ const baseRoutes = [
                     },
 
                     {
+                        path: "bulk-images",
+                        name: "bulk_product_images",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "bulk_product_images" */ "./views/app/pages/products/bulk_images"
+                            )
+                    },
+
+                    {
                         path: "count_stock",
                         name: "count_stock",
                         component: () =>
@@ -1663,6 +1672,16 @@ const baseRoutes = [
                     ),
                 redirect: "/app/People/Customers",
                 children: [
+                    // Customer Balance Dashboard
+                    {
+                        name: "CustomerBalanceDashboard",
+                        path: "customer-balance-dashboard",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "CustomerBalanceDashboard" */ "./views/app/pages/people/CustomerBalanceDashboard.vue"
+                            )
+                    },
+
                     // Customers
                     {
                         name: "Customers",

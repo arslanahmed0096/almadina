@@ -484,6 +484,8 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
 
     Route::get('clients/search', 'ClientController@search');
     Route::get('clients/export-all', 'ClientController@exportAll');
+    Route::get('customer-balance-dashboard', 'CustomerBalanceDashboardController@index');
+    Route::get('customer-balance-dashboard/salesman-details', 'CustomerBalanceDashboardController@salesmanDetails');
     Route::resource('clients', 'ClientController');
     Route::post('customers/import', 'ClientController@import');
     Route::get('get_clients_without_paginate', 'ClientController@Get_Clients_Without_Paginate');
@@ -679,6 +681,9 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::get('barcode_create_page', 'ProductsController@Get_element_barcode');
     Route::get('price-tags/meta', 'ProductsController@priceTagMeta');
     Route::get('price-tags/search', 'ProductsController@priceTagSearch');
+    Route::get('products/bulk-images/list', 'BulkProductImageController@list');
+    Route::post('products/bulk-images/upload', 'BulkProductImageController@uploadBulk');
+    Route::post('products/bulk-images/{id}/single', 'BulkProductImageController@uploadSingle');
     Route::post('products/delete/by_selection', 'ProductsController@delete_by_selection');
     Route::get('show_product_data/{id}/{variant_id}', 'ProductsController@show_product_data');
     Route::get('show_product_data/{id}/{variant_id}/{warehouse_id}', 'ProductsController@show_product_data');
