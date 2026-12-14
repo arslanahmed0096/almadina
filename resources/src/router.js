@@ -1682,6 +1682,16 @@ const baseRoutes = [
                             )
                     },
 
+                    // Customer Recovery & Follow-Up Desk
+                    {
+                        name: "CustomerRecoveryDesk",
+                        path: "customer-recovery-desk",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "CustomerRecoveryDesk" */ "./views/app/pages/people/CustomerRecoveryDesk.vue"
+                            )
+                    },
+
                     // Customers
                     {
                         name: "Customers",

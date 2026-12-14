@@ -485,7 +485,11 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::get('clients/search', 'ClientController@search');
     Route::get('clients/export-all', 'ClientController@exportAll');
     Route::get('customer-balance-dashboard', 'CustomerBalanceDashboardController@index');
+    Route::get('customer-balance-dashboard/entries', 'CustomerBalanceDashboardController@entries');
     Route::get('customer-balance-dashboard/salesman-details', 'CustomerBalanceDashboardController@salesmanDetails');
+    Route::get('customer-recovery-desk', 'CustomerRecoveryController@index');
+    Route::get('customer-recovery-desk/{clientId}/history', 'CustomerRecoveryController@history');
+    Route::post('customer-recovery-desk/{clientId}/followup', 'CustomerRecoveryController@storeFollowup');
     Route::resource('clients', 'ClientController');
     Route::post('customers/import', 'ClientController@import');
     Route::get('get_clients_without_paginate', 'ClientController@Get_Clients_Without_Paginate');

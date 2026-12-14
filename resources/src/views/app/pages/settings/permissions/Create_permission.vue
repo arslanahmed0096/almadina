@@ -2354,6 +2354,19 @@
                                 <span class="checkmark"></span>
                               </label>
                             </b-col>
+                            <!-- Customer Recovery & Follow-Up Desk -->
+                            <b-col md="6">
+                              <label class="checkbox checkbox-outline-primary">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  v-model="permissions"
+                                  value="Customer_Recovery_Desk"
+                                >
+                                <span>Customer Recovery &amp; Follow-Up Desk</span>
+                                <span class="checkmark"></span>
+                              </label>
+                            </b-col>
                             <!--Customers ADD -->
                             <b-col md="6">
                               <label class="checkbox checkbox-outline-primary">

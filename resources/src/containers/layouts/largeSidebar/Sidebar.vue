@@ -1518,11 +1518,21 @@
         >
           <li
             class="nav-item"
-            v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('Customers_view') || currentUserPermissions.includes('Customer_Recovery_Desk'))"
           >
             <router-link class to="/app/People/customer-balance-dashboard">
               <lucide-icon class="nav-icon" name="bar-chart-2" />
               <span class="item-name">Customer Balance Dashboard</span>
+            </router-link>
+          </li>
+
+          <li
+            class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('Customer_Recovery_Desk') || currentUserPermissions.includes('Customers_view'))"
+          >
+            <router-link class to="/app/People/customer-recovery-desk">
+              <lucide-icon class="nav-icon" name="phone-call" />
+              <span class="item-name">Customer Recovery Desk</span>
             </router-link>
           </li>
 

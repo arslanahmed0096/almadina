@@ -127,6 +127,7 @@
           <li
             v-show="currentUserPermissions && (
               currentUserPermissions.includes('Customers_view') ||
+              currentUserPermissions.includes('Customer_Recovery_Desk') ||
               currentUserPermissions.includes('Suppliers_view') ||
               currentUserPermissions.includes('customers_import') ||
               currentUserPermissions.includes('Suppliers_import')
@@ -140,10 +141,16 @@
               <lucide-icon class="submenu-arrow" name="chevron-down" v-if="!isCollapsed" />
             </a>
             <ul class="submenu" v-if="openMenus.includes('People') && !isCollapsed">
-              <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')">
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('Customers_view') || currentUserPermissions.includes('Customer_Recovery_Desk'))">
                 <router-link to="/app/People/customer-balance-dashboard" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="bar-chart-2" />
                   <span>Customer Balance Dashboard</span>
+                </router-link>
+              </li>
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('Customer_Recovery_Desk') || currentUserPermissions.includes('Customers_view'))">
+                <router-link to="/app/People/customer-recovery-desk" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="phone-call" />
+                  <span>Customer Recovery Desk</span>
                 </router-link>
               </li>
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('Customers_view')">

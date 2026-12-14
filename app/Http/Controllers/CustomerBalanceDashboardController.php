@@ -25,7 +25,7 @@ class CustomerBalanceDashboardController extends BaseController
         $isSuperAdmin = (int) ($user->role_id ?? 0) === 1;
         $allowed = $isSuperAdmin
             || $user->effectivePermissionNames()
-                ->intersect(['Customers_view', 'Reports_customers', 'Sales_view', 'dashboard'])
+                ->intersect(['Customers_view', 'Customer_Recovery_Desk', 'Reports_customers', 'Sales_view', 'dashboard'])
                 ->isNotEmpty();
 
         if (! $allowed) {
@@ -141,6 +141,52 @@ class CustomerBalanceDashboardController extends BaseController
             ->get()
             ->keyBy('client_id');
 
+        // Collected per customer in selected date range [fromDate, toDate]
+        $collectedByClient = $applyWarehouse(
+            DB::table('payment_sales')
+                ->join('sales', 'sales.id', '=', 'payment_sales.sale_id')
+                ->whereNull('payment_sales.deleted_at')
+                ->whereNull('sales.deleted_at')
+                ->whereBetween(DB::raw('DATE(payment_sales.date)'), [$fromDate, $toDate]),
+            'sales.warehouse_id'
+        )
+            ->selectRaw('sales.client_id, COALESCE(SUM(payment_sales.montant), 0) as collected_amount')
+            ->groupBy('sales.client_id')
+            ->pluck('collected_amount', 'sales.client_id');
+
+        $openingCollectedByClient = collect();
+        if ($includeOpening && Schema::hasTable('client_opening_balance_payments')) {
+            $openingCollectedByClient = DB::table('client_opening_balance_payments')
+                ->whereNull('deleted_at')
+                ->whereBetween(DB::raw('DATE(date)'), [$fromDate, $toDate])
+                ->selectRaw('client_id, COALESCE(SUM(montant), 0) as collected_amount')
+                ->groupBy('client_id')
+                ->pluck('collected_amount', 'client_id');
+        }
+
+        // New credit per customer in selected date range [fromDate, toDate]
+        $sameDayPaidForClientSub = DB::table('payment_sales as ps_c')
+            ->join('sales as s_c', 's_c.id', '=', 'ps_c.sale_id')
+            ->whereNull('ps_c.deleted_at')
+            ->whereRaw('DATE(ps_c.date) <= DATE(s_c.date)')
+            ->selectRaw('ps_c.sale_id, COALESCE(SUM(ps_c.montant), 0) as upfront_paid')
+            ->groupBy('ps_c.sale_id');
+
+        $newCreditByClient = $applyWarehouse(
+            DB::table('sales')
+                ->leftJoinSub($sameDayPaidForClientSub, 'upfront_c', function ($join) {
+                    $join->on('upfront_c.sale_id', '=', 'sales.id');
+                })
+                ->whereNull('sales.deleted_at')
+                ->whereNotIn('sales.statut', ['cancelled', 'canceled', 'voided'])
+                ->whereBetween(DB::raw('DATE(sales.date)'), [$fromDate, $toDate])
+                ->whereRaw('GREATEST(0, sales.GrandTotal - COALESCE(upfront_c.upfront_paid, 0)) > 0.009'),
+            'sales.warehouse_id'
+        )
+            ->selectRaw('sales.client_id, COALESCE(SUM(GREATEST(0, sales.GrandTotal - COALESCE(upfront_c.upfront_paid, 0))), 0) as new_credit_amount')
+            ->groupBy('sales.client_id')
+            ->pluck('new_credit_amount', 'sales.client_id');
+
         $clients = DB::table('clients')
             ->whereNull('deleted_at')
             ->get(['id', 'code', 'name', 'phone', 'city', 'opening_balance']);
@@ -192,6 +238,11 @@ class CustomerBalanceDashboardController extends BaseController
                 'unpaid_invoices_count' => (int) ($saleRow->unpaid_count ?? 0),
                 'due_today' => round((float) ($dueRangeRow->due_in_range ?? 0), 2),
                 'overdue_amount' => round((float) ($overdueRow->overdue_amount ?? 0), 2),
+                'collected_range' => round(
+                    (float) ($collectedByClient->get($cid, 0) ?? 0) + (float) ($openingCollectedByClient->get($cid, 0) ?? 0),
+                    2
+                ),
+                'new_credit_range' => round((float) ($newCreditByClient->get($cid, 0) ?? 0), 2),
                 'earliest_due_date' => $overdueRow->earliest_due ?? null,
             ];
         }
@@ -520,6 +571,378 @@ class CustomerBalanceDashboardController extends BaseController
         return response()->json([
             'items' => $items,
             'total_due' => round($items->sum('due'), 2),
+        ]);
+    }
+
+    public function entries(Request $request)
+    {
+        $user = $this->authorizeAccess($request);
+        [$warehouses, $allowedWarehouseIds] = $this->resolveAllowedWarehouses($user);
+
+        $tz = config('app.timezone', 'Asia/Karachi');
+        $today = Carbon::today($tz);
+
+        $period = (string) $request->input('period', 'range'); // range | day | month | all
+        $fromDate = $request->filled('from')
+            ? Carbon::parse($request->input('from'), $tz)->toDateString()
+            : $today->toDateString();
+        $toDate = $request->filled('to')
+            ? Carbon::parse($request->input('to'), $tz)->toDateString()
+            : $fromDate;
+        if ($fromDate > $toDate) {
+            [$fromDate, $toDate] = [$toDate, $fromDate];
+        }
+
+        if ($period === 'day') {
+            $filterFrom = $toDate;
+            $filterTo = $toDate;
+        } elseif ($period === 'month') {
+            $filterFrom = Carbon::parse($toDate, $tz)->startOfMonth()->toDateString();
+            $filterTo = Carbon::parse($toDate, $tz)->endOfMonth()->toDateString();
+        } elseif ($period === 'all') {
+            $filterFrom = null;
+            $filterTo = null;
+        } else {
+            $filterFrom = $fromDate;
+            $filterTo = $toDate;
+        }
+
+        $warehouseId = $request->filled('warehouse_id') ? (int) $request->input('warehouse_id') : null;
+        if ($warehouseId && $allowedWarehouseIds !== null && ! in_array($warehouseId, $allowedWarehouseIds, true)) {
+            $warehouseId = $allowedWarehouseIds[0] ?? null;
+        }
+
+        $salesmanFilter = $request->input('salesman_id');
+        $entryType = (string) $request->input('entry_type', 'all'); // all | credit | collected | unpaid
+        $search = trim((string) $request->input('search', ''));
+        $perPage = min(100, max(10, (int) $request->input('per_page', 10)));
+        $page = max(1, (int) $request->input('page', 1));
+
+        $applyWarehouse = function ($query, string $column = 'sales.warehouse_id') use ($warehouseId, $allowedWarehouseIds) {
+            if ($warehouseId) {
+                $query->where($column, $warehouseId);
+            } elseif ($allowedWarehouseIds !== null) {
+                $query->whereIn($column, empty($allowedWarehouseIds) ? [-1] : $allowedWarehouseIds);
+            }
+            return $query;
+        };
+
+        $applySalesman = function ($query, string $column = 'sales.sales_agent_id') use ($salesmanFilter) {
+            if ($salesmanFilter === null || $salesmanFilter === '' || $salesmanFilter === 'all') {
+                return $query;
+            }
+            if ($salesmanFilter === 'none') {
+                return $query->whereNull($column);
+            }
+            return $query->where($column, (int) $salesmanFilter);
+        };
+
+        // Precompute remaining balance per (client_id, sales_agent_id) and per client_id
+        $pairBalancesRaw = $applyWarehouse(
+            DB::table('sales')
+                ->whereNull('sales.deleted_at')
+                ->whereNotIn('sales.statut', ['cancelled', 'canceled', 'voided'])
+                ->whereRaw('(sales.GrandTotal - sales.paid_amount) > 0.009')
+        )
+            ->selectRaw('sales.client_id, COALESCE(sales.sales_agent_id, 0) as agent_key, COALESCE(SUM(sales.GrandTotal - sales.paid_amount), 0) as pair_due')
+            ->groupBy('sales.client_id', 'agent_key')
+            ->get();
+
+        $pairBalanceMap = [];
+        $clientInvoiceDueMap = [];
+        foreach ($pairBalancesRaw as $r) {
+            $cid = (int) $r->client_id;
+            $aid = (int) $r->agent_key;
+            $due = round((float) $r->pair_due, 2);
+            $pairBalanceMap[$cid . ':' . $aid] = $due;
+            $clientInvoiceDueMap[$cid] = round(($clientInvoiceDueMap[$cid] ?? 0.0) + $due, 2);
+        }
+
+        $entries = [];
+
+        // A. Credit sale entries (sales with upfront unpaid credit > 0)
+        if (in_array($entryType, ['all', 'credit', 'unpaid'], true)) {
+            $sameDayPaidSub = DB::table('payment_sales as ps_e')
+                ->join('sales as s_e', 's_e.id', '=', 'ps_e.sale_id')
+                ->whereNull('ps_e.deleted_at')
+                ->whereRaw('DATE(ps_e.date) <= DATE(s_e.date)')
+                ->selectRaw('ps_e.sale_id, COALESCE(SUM(ps_e.montant), 0) as upfront_paid')
+                ->groupBy('ps_e.sale_id');
+
+            $saleQuery = $applySalesman($applyWarehouse(
+                DB::table('sales')
+                    ->join('clients', 'clients.id', '=', 'sales.client_id')
+                    ->leftJoin('sales_agents', 'sales_agents.id', '=', 'sales.sales_agent_id')
+                    ->leftJoin('warehouses', 'warehouses.id', '=', 'sales.warehouse_id')
+                    ->leftJoinSub($sameDayPaidSub, 'upfront', function ($join) {
+                        $join->on('upfront.sale_id', '=', 'sales.id');
+                    })
+                    ->whereNull('sales.deleted_at')
+                    ->whereNotIn('sales.statut', ['cancelled', 'canceled', 'voided'])
+                    ->whereRaw('GREATEST(0, sales.GrandTotal - COALESCE(upfront.upfront_paid, 0)) > 0.009')
+            ));
+
+            if ($entryType === 'unpaid') {
+                $saleQuery->whereRaw('(sales.GrandTotal - sales.paid_amount) > 0.009');
+            }
+            if ($filterFrom && $filterTo) {
+                $saleQuery->whereBetween(DB::raw('DATE(sales.date)'), [$filterFrom, $filterTo]);
+            }
+            if ($search !== '') {
+                $like = '%' . $search . '%';
+                $saleQuery->where(function ($q) use ($like) {
+                    $q->where('sales.Ref', 'like', $like)
+                        ->orWhere('clients.name', 'like', $like)
+                        ->orWhere('clients.code', 'like', $like)
+                        ->orWhere('clients.phone', 'like', $like)
+                        ->orWhere('sales_agents.name', 'like', $like);
+                });
+            }
+
+            $saleRows = $saleQuery->select(
+                'sales.id as sale_id',
+                'sales.Ref as sale_ref',
+                'sales.date as entry_date',
+                'sales.credit_due_date',
+                'sales.GrandTotal',
+                'sales.paid_amount',
+                'sales.client_id',
+                'sales.sales_agent_id',
+                'clients.name as client_name',
+                'clients.code as client_code',
+                'clients.phone as client_phone',
+                'sales_agents.name as salesman_name',
+                'warehouses.name as warehouse_name',
+                DB::raw('GREATEST(0, sales.GrandTotal - COALESCE(upfront.upfront_paid, 0)) as new_credit_amount')
+            )->orderByDesc('sales.date')->orderByDesc('sales.id')->limit(1500)->get();
+
+            foreach ($saleRows as $s) {
+                $cid = (int) $s->client_id;
+                $aid = (int) ($s->sales_agent_id ?? 0);
+                $saleRemaining = round(max(0, (float) $s->GrandTotal - (float) $s->paid_amount), 2);
+
+                $entries[] = [
+                    'key' => 'credit-' . $s->sale_id,
+                    'entry_type' => 'credit',
+                    'entry_date' => Carbon::parse($s->entry_date)->toDateString(),
+                    'sort_ts' => Carbon::parse($s->entry_date)->timestamp,
+                    'sale_id' => (int) $s->sale_id,
+                    'ref' => (string) $s->sale_ref,
+                    'payment_ref' => null,
+                    'client_id' => $cid,
+                    'client_name' => (string) $s->client_name,
+                    'client_code' => (string) ($s->client_code ?? ''),
+                    'client_phone' => (string) ($s->client_phone ?? ''),
+                    'salesman_id' => $s->sales_agent_id ? (int) $s->sales_agent_id : null,
+                    'salesman_name' => $s->salesman_name ?: '(No salesman selected)',
+                    'warehouse_name' => (string) ($s->warehouse_name ?? '-'),
+                    'sale_total' => round((float) $s->GrandTotal, 2),
+                    'new_credit' => round((float) $s->new_credit_amount, 2),
+                    'collected' => 0.0,
+                    'sale_remaining' => $saleRemaining,
+                    'balance_via_salesman' => $pairBalanceMap[$cid . ':' . $aid] ?? 0.0,
+                    'customer_total_balance' => $clientInvoiceDueMap[$cid] ?? 0.0,
+                    'credit_due_date' => $s->credit_due_date ? Carbon::parse($s->credit_due_date)->toDateString() : null,
+                ];
+            }
+        }
+
+        // B. Payment collection entries (subsequent collections after sale date)
+        if (in_array($entryType, ['all', 'collected'], true)) {
+            $payQuery = $applySalesman($applyWarehouse(
+                DB::table('payment_sales')
+                    ->join('sales', 'sales.id', '=', 'payment_sales.sale_id')
+                    ->join('clients', 'clients.id', '=', 'sales.client_id')
+                    ->leftJoin('sales_agents', 'sales_agents.id', '=', 'sales.sales_agent_id')
+                    ->leftJoin('warehouses', 'warehouses.id', '=', 'sales.warehouse_id')
+                    ->whereNull('payment_sales.deleted_at')
+                    ->whereNull('sales.deleted_at')
+                    ->whereNotIn('sales.statut', ['cancelled', 'canceled', 'voided'])
+                    ->whereRaw('DATE(payment_sales.date) > DATE(sales.date)')
+            ));
+
+            if ($filterFrom && $filterTo) {
+                $payQuery->whereBetween(DB::raw('DATE(payment_sales.date)'), [$filterFrom, $filterTo]);
+            }
+            if ($search !== '') {
+                $like = '%' . $search . '%';
+                $payQuery->where(function ($q) use ($like) {
+                    $q->where('sales.Ref', 'like', $like)
+                        ->orWhere('payment_sales.Ref', 'like', $like)
+                        ->orWhere('clients.name', 'like', $like)
+                        ->orWhere('clients.code', 'like', $like)
+                        ->orWhere('clients.phone', 'like', $like)
+                        ->orWhere('sales_agents.name', 'like', $like);
+                });
+            }
+
+            $payRows = $payQuery->select(
+                'payment_sales.id as payment_id',
+                'payment_sales.Ref as payment_ref',
+                'payment_sales.date as entry_date',
+                'payment_sales.montant',
+                'sales.id as sale_id',
+                'sales.Ref as sale_ref',
+                'sales.credit_due_date',
+                'sales.GrandTotal',
+                'sales.paid_amount',
+                'sales.client_id',
+                'sales.sales_agent_id',
+                'clients.name as client_name',
+                'clients.code as client_code',
+                'clients.phone as client_phone',
+                'sales_agents.name as salesman_name',
+                'warehouses.name as warehouse_name'
+            )->orderByDesc('payment_sales.date')->orderByDesc('payment_sales.id')->limit(1500)->get();
+
+            foreach ($payRows as $p) {
+                $cid = (int) $p->client_id;
+                $aid = (int) ($p->sales_agent_id ?? 0);
+                $saleRemaining = round(max(0, (float) $p->GrandTotal - (float) $p->paid_amount), 2);
+
+                $entries[] = [
+                    'key' => 'pay-' . $p->payment_id,
+                    'entry_type' => 'collected',
+                    'entry_date' => Carbon::parse($p->entry_date)->toDateString(),
+                    'sort_ts' => Carbon::parse($p->entry_date)->timestamp,
+                    'sale_id' => (int) $p->sale_id,
+                    'ref' => (string) $p->sale_ref,
+                    'payment_ref' => (string) ($p->payment_ref ?? ''),
+                    'client_id' => $cid,
+                    'client_name' => (string) $p->client_name,
+                    'client_code' => (string) ($p->client_code ?? ''),
+                    'client_phone' => (string) ($p->client_phone ?? ''),
+                    'salesman_id' => $p->sales_agent_id ? (int) $p->sales_agent_id : null,
+                    'salesman_name' => $p->salesman_name ?: '(No salesman selected)',
+                    'warehouse_name' => (string) ($p->warehouse_name ?? '-'),
+                    'sale_total' => round((float) $p->GrandTotal, 2),
+                    'new_credit' => 0.0,
+                    'collected' => round((float) $p->montant, 2),
+                    'sale_remaining' => $saleRemaining,
+                    'balance_via_salesman' => $pairBalanceMap[$cid . ':' . $aid] ?? 0.0,
+                    'customer_total_balance' => $clientInvoiceDueMap[$cid] ?? 0.0,
+                    'credit_due_date' => $p->credit_due_date ? Carbon::parse($p->credit_due_date)->toDateString() : null,
+                ];
+            }
+        }
+
+        usort($entries, fn ($a, $b) => $b['sort_ts'] <=> $a['sort_ts']);
+
+        $totalEntries = count($entries);
+        $totalNewCredit = round(array_sum(array_column($entries, 'new_credit')), 2);
+        $totalCollected = round(array_sum(array_column($entries, 'collected')), 2);
+
+        $lastPage = max(1, (int) ceil($totalEntries / $perPage));
+        $page = min($page, $lastPage);
+        $pagedItems = array_slice($entries, ($page - 1) * $perPage, $perPage);
+
+        // Compute exact Previous Balance (customer's running balance immediately before each entry)
+        $pageClientIds = array_values(array_unique(array_column($pagedItems, 'client_id')));
+        if (! empty($pageClientIds)) {
+            $includeOpening = ($warehouseId === null && $allowedWarehouseIds === null);
+            $openingMap = $includeOpening
+                ? DB::table('clients')
+                    ->whereIn('id', $pageClientIds)
+                    ->pluck('opening_balance', 'id')
+                    ->map(fn ($v) => round(max(0, (float) $v), 2))
+                    ->all()
+                : [];
+
+            $sameDayAllSub = DB::table('payment_sales as ps_p')
+                ->join('sales as s_p', 's_p.id', '=', 'ps_p.sale_id')
+                ->whereNull('ps_p.deleted_at')
+                ->whereIn('s_p.client_id', $pageClientIds)
+                ->whereRaw('DATE(ps_p.date) <= DATE(s_p.date)')
+                ->selectRaw('ps_p.sale_id, COALESCE(SUM(ps_p.montant), 0) as upfront_paid')
+                ->groupBy('ps_p.sale_id');
+
+            $histCredits = $applyWarehouse(
+                DB::table('sales')
+                    ->leftJoinSub($sameDayAllSub, 'up_p', fn ($j) => $j->on('up_p.sale_id', '=', 'sales.id'))
+                    ->whereNull('sales.deleted_at')
+                    ->whereNotIn('sales.statut', ['cancelled', 'canceled', 'voided'])
+                    ->whereIn('sales.client_id', $pageClientIds)
+                    ->whereRaw('GREATEST(0, sales.GrandTotal - COALESCE(up_p.upfront_paid, 0)) > 0.009')
+            )->select(
+                'sales.id as ref_id',
+                'sales.client_id',
+                'sales.date as ev_date',
+                DB::raw('GREATEST(0, sales.GrandTotal - COALESCE(up_p.upfront_paid, 0)) as delta')
+            )->get();
+
+            $histPayments = $applyWarehouse(
+                DB::table('payment_sales')
+                    ->join('sales', 'sales.id', '=', 'payment_sales.sale_id')
+                    ->whereNull('payment_sales.deleted_at')
+                    ->whereNull('sales.deleted_at')
+                    ->whereNotIn('sales.statut', ['cancelled', 'canceled', 'voided'])
+                    ->whereIn('sales.client_id', $pageClientIds)
+                    ->whereRaw('DATE(payment_sales.date) > DATE(sales.date)')
+            )->select(
+                'payment_sales.id as ref_id',
+                'sales.client_id',
+                'payment_sales.date as ev_date',
+                DB::raw('-payment_sales.montant as delta')
+            )->get();
+
+            $eventsByClient = [];
+            foreach ($histCredits as $hc) {
+                $cid = (int) $hc->client_id;
+                $eventsByClient[$cid][] = [
+                    'key' => 'credit-' . $hc->ref_id,
+                    'ts' => Carbon::parse($hc->ev_date)->timestamp,
+                    'order' => 0,
+                    'ref_id' => (int) $hc->ref_id,
+                    'delta' => round((float) $hc->delta, 2),
+                ];
+            }
+            foreach ($histPayments as $hp) {
+                $cid = (int) $hp->client_id;
+                $eventsByClient[$cid][] = [
+                    'key' => 'pay-' . $hp->ref_id,
+                    'ts' => Carbon::parse($hp->ev_date)->timestamp,
+                    'order' => 1,
+                    'ref_id' => (int) $hp->ref_id,
+                    'delta' => round((float) $hp->delta, 2),
+                ];
+            }
+
+            $prevBalanceByKey = [];
+            foreach ($eventsByClient as $cid => $evList) {
+                usort($evList, function ($a, $b) {
+                    return [$a['ts'], $a['order'], $a['ref_id']] <=> [$b['ts'], $b['order'], $b['ref_id']];
+                });
+                $running = (float) ($openingMap[$cid] ?? 0.0);
+                foreach ($evList as $ev) {
+                    $prevBalanceByKey[$ev['key']] = round(max(0, $running), 2);
+                    $running = max(0.0, round($running + $ev['delta'], 2));
+                }
+            }
+
+            foreach ($pagedItems as &$item) {
+                $item['previous_balance'] = $prevBalanceByKey[$item['key']] ?? 0.0;
+            }
+            unset($item);
+        }
+
+        $salesmen = SalesAgent::whereNull('deleted_at')
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        return response()->json([
+            'items' => $pagedItems,
+            'meta' => [
+                'current_page' => $page,
+                'last_page' => $lastPage,
+                'per_page' => $perPage,
+                'total' => $totalEntries,
+            ],
+            'summary' => [
+                'total_entries' => $totalEntries,
+                'total_new_credit' => $totalNewCredit,
+                'total_collected' => $totalCollected,
+            ],
+            'salesmen' => $salesmen,
         ]);
     }
 }
