@@ -10,8 +10,8 @@ class Product extends Model
     protected $dates = ['deleted_at'];
 
     protected $fillable = [
-        'code', 'Type_barcode', 'name', 'cost', 'price', 'unit_id', 'unit_sale_id', 'unit_purchase_id',
-        'stock_alert', 'weight', 'length', 'width', 'height', 'category_id', 'sub_category_id', 'is_variant', 'is_imei',
+        'code', 'alt_model_number', 'Type_barcode', 'name', 'cost', 'price', 'unit_id', 'unit_sale_id', 'unit_purchase_id',
+        'stock_alert', 'weight', 'length', 'width', 'height', 'category_id', 'sub_category_id', 'choki_product_id', 'is_variant', 'is_imei',
         'tax_method', 'image', 'brand_id', 'is_active', 'note', 'type',
         'warranty_period', 'warranty_unit', 'warranty_terms', 'company_rb_price', 'mrp_price',
         'fix_price', 'invoice_print_price', 'wholesale_price', 'min_price', 'purchase_price', 'pricing_margins',
@@ -37,6 +37,7 @@ class Product extends Model
         'category_id' => 'integer',
         'is_featured' => 'integer',
         'sub_category_id' => 'integer',
+        'choki_product_id' => 'integer',
         'unit_id' => 'integer',
         'unit_sale_id' => 'integer',
         'unit_purchase_id' => 'integer',
@@ -431,5 +432,19 @@ class Product extends Model
         }
 
         return [];
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (Product $product) {
+            if (empty($product->alt_model_number) && ! empty($product->name)) {
+                $product->alt_model_number = \App\Services\AltModelNumberGenerator::generate(
+                    (string) $product->name,
+                    (string) ($product->code ?? ''),
+                    null,
+                    $product->brand_id ? (int) $product->brand_id : null
+                );
+            }
+        });
     }
 }

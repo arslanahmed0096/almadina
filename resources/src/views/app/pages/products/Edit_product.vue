@@ -241,6 +241,37 @@
                     </validation-provider>
                   </b-col>
 
+                  <!-- Alternative Model Number -->
+                  <b-col md="6" class="mb-3">
+                    <b-form-group label="Alternative Model Number">
+                      <b-form-input
+                        type="text"
+                        v-model="product.alt_model_number"
+                        placeholder="Auto-generated if blank (e.g. SIG-S621W-AC)"
+                      ></b-form-input>
+                      <small class="text-muted">
+                        Used on Price Tags &amp; Receipts so salesmen identify the model without exposing exact manufacturer model.
+                      </small>
+                    </b-form-group>
+                  </b-col>
+
+                  <!-- Default Ref Stand (Choki) for Refrigerators -->
+                  <b-col md="6" class="mb-3" v-if="isRefrigeratorCategory && choki_products.length">
+                    <b-form-group label="Default Ref Stand (Choki)">
+                      <v-select
+                        v-model="product.choki_product_id"
+                        :reduce="opt => opt.id"
+                        :options="choki_products"
+                        label="name"
+                        placeholder="Auto-match by model size (or select stand)"
+                        :clearable="true"
+                      />
+                      <small class="text-muted">
+                        Automatically added at Rs 0 (cost recorded as discount) when this refrigerator is sold.
+                      </small>
+                    </b-form-group>
+                  </b-col>
+
                   <!-- Categories (multi-select; first = primary) -->
                   <b-col md="6" class="mb-3">
                     <validation-provider name="category" :rules="{ required: true}">
@@ -1573,6 +1604,7 @@ export default {
       units: [],
       units_sub: [],
       brands: [],
+      choki_products: [],
       roles: {},
       variants: [],
       product: {
@@ -1580,6 +1612,8 @@ export default {
         name: "",
         points: "",
         code: "",
+        alt_model_number: "",
+        choki_product_id: "",
         Type_barcode: "",
         cost: "",
         company_rb_price: "",
@@ -1640,6 +1674,16 @@ export default {
   },
 
   computed: {
+    isRefrigeratorCategory() {
+      const selectedIds = Array.isArray(this.product.assigned_category_ids) && this.product.assigned_category_ids.length
+        ? this.product.assigned_category_ids.map(Number)
+        : (this.product.category_id ? [Number(this.product.category_id)] : []);
+      return (this.categories || []).some(c => {
+        if (!selectedIds.includes(Number(c.id))) return false;
+        const n = String(c.name || "").toUpperCase();
+        return (n.includes("REFRIGERATOR") || n === "REF") && !n.includes("STAND") && !n.includes("CHOKI");
+      });
+    },
     ...mapGetters(["currentUserPermissions","currentUser"]),
     totalCost() {
       return this.materiels.reduce((total, materiel) => {
@@ -2192,6 +2236,7 @@ export default {
             this.syncLegacyCategoryFields();
           });
           this.brands = response.data.brands;
+          this.choki_products = response.data.choki_products || [];
           this.units = response.data.units;
           this.units_sub = response.data.units_sub;
           this.galleryRemoveIds = [];

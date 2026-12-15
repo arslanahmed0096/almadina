@@ -1142,6 +1142,26 @@
 
           <li
             class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('payment_purchases_view') || currentUserPermissions.includes('payment_purchases_add'))"
+          >
+            <router-link class to="/app/purchases/supplier-payments">
+              <lucide-icon class="nav-icon" name="landmark" />
+              <span class="item-name">Supplier Payments</span>
+            </router-link>
+          </li>
+
+          <li
+            class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('payment_purchases_view') || currentUserPermissions.includes('payment_purchases_add'))"
+          >
+            <router-link class to="/app/purchases/supplier-payments-list">
+              <lucide-icon class="nav-icon" name="receipt" />
+              <span class="item-name">Supplier Payment List</span>
+            </router-link>
+          </li>
+
+          <li
+            class="nav-item"
             v-if="currentUserPermissions && currentUserPermissions.includes('Purchases_add')"
           >
             <router-link class to="/app/purchases/import_purchases">
@@ -1518,20 +1538,10 @@
         >
           <li
             class="nav-item"
-            v-if="currentUserPermissions && (currentUserPermissions.includes('Customers_view') || currentUserPermissions.includes('Customer_Recovery_Desk'))"
-          >
-            <router-link class to="/app/People/customer-balance-dashboard">
-              <lucide-icon class="nav-icon" name="bar-chart-2" />
-              <span class="item-name">Customer Balance Dashboard</span>
-            </router-link>
-          </li>
-
-          <li
-            class="nav-item"
             v-if="currentUserPermissions && (currentUserPermissions.includes('Customer_Recovery_Desk') || currentUserPermissions.includes('Customers_view'))"
           >
             <router-link class to="/app/People/customer-recovery-desk">
-              <lucide-icon class="nav-icon" name="phone-call" />
+              <lucide-icon class="nav-icon" name="wallet" />
               <span class="item-name">Customer Recovery Desk</span>
             </router-link>
           </li>
@@ -1594,6 +1604,16 @@
               <lucide-icon class="nav-icon" name="app-window" />
               <span class="item-name">{{$t('Client_Portal')}}</span>
             </a>
+          </li>
+
+          <li
+            class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('Supplier_Recovery_Desk') || currentUserPermissions.includes('Suppliers_view'))"
+          >
+            <router-link class to="/app/People/supplier-recovery-desk">
+              <lucide-icon class="nav-icon" name="receipt" />
+              <span class="item-name">Supplier Recovery Desk</span>
+            </router-link>
           </li>
 
           <li
@@ -2281,6 +2301,16 @@
             <router-link class to="/app/reports/product_sales_report">
               <lucide-icon class="nav-icon" name="trending-up" />
               <span class="item-name">{{$t('product_sales_report')}}</span>
+            </router-link>
+          </li>
+
+          <li
+            class="nav-item"
+            v-if="currentUserPermissions && (currentUserPermissions.includes('Reports_sales') || currentUserPermissions.includes('Reports_suppliers') || currentUserPermissions.includes('product_sales_report'))"
+          >
+            <router-link class to="/app/reports/supplier_wise_sales_report">
+              <lucide-icon class="nav-icon" name="truck" />
+              <span class="item-name">Supplier-Wise Sales Report</span>
             </router-link>
           </li>
 

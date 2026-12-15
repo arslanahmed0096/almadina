@@ -1740,5 +1740,159 @@ class DashboardController extends Controller
             'server_time' => Carbon::now()->toIso8601String(),
         ]);
     }
+
+    public function pendingSaleOrders(Request $request)
+    {
+        $user = $request->user('api') ?: Auth::user();
+        if (! $user) {
+            abort(401, 'Unauthenticated.');
+        }
+
+        $hasAllWarehouses = (int) ($user->role_id ?? 0) === 1 || (bool) $user->is_all_warehouses;
+        $allowedWarehouseIds = $hasAllWarehouses
+            ? null
+            : UserWarehouse::where('user_id', $user->id)->pluck('warehouse_id')->map(fn ($id) => (int) $id)->all();
+
+        $warehouseId = $request->filled('warehouse_id') && (int) $request->input('warehouse_id') > 0
+            ? (int) $request->input('warehouse_id')
+            : null;
+        if ($warehouseId && $allowedWarehouseIds !== null && ! in_array($warehouseId, $allowedWarehouseIds, true)) {
+            $warehouseId = $allowedWarehouseIds[0] ?? null;
+        }
+
+        $search = trim((string) $request->input('search', ''));
+        $searchBy = (string) $request->input('search_by', 'all'); // all | product | customer
+        $perPage = (int) $request->input('per_page', 10);
+        if (! in_array($perPage, [10, 20, 50], true)) {
+            $perPage = 10;
+        }
+        $page = max(1, (int) $request->input('page', 1));
+
+        $query = DB::table('sales')
+            ->join('clients', 'clients.id', '=', 'sales.client_id')
+            ->leftJoin('warehouses', 'warehouses.id', '=', 'sales.warehouse_id')
+            ->whereNull('sales.deleted_at')
+            ->where('sales.statut', 'ordered')
+            ->where(function ($q) {
+                $q->whereNull('sales.shipping_status')
+                    ->orWhereNotIn('sales.shipping_status', ['shipped', 'delivered']);
+            });
+
+        if ($warehouseId) {
+            $query->where('sales.warehouse_id', $warehouseId);
+        } elseif ($allowedWarehouseIds !== null) {
+            $query->whereIn('sales.warehouse_id', empty($allowedWarehouseIds) ? [-1] : $allowedWarehouseIds);
+        }
+
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            if ($searchBy === 'product') {
+                $query->whereExists(function ($sub) use ($like) {
+                    $sub->select(DB::raw(1))
+                        ->from('sale_details as sd')
+                        ->join('products as p', 'p.id', '=', 'sd.product_id')
+                        ->whereColumn('sd.sale_id', 'sales.id')
+                        ->where(function ($pq) use ($like) {
+                            $pq->where('p.name', 'like', $like)
+                                ->orWhere('p.code', 'like', $like)
+                                ->orWhere('p.alt_model_number', 'like', $like);
+                        });
+                });
+            } elseif ($searchBy === 'customer') {
+                $query->where(function ($cq) use ($like) {
+                    $cq->where('clients.name', 'like', $like)
+                        ->orWhere('clients.phone', 'like', $like)
+                        ->orWhere('clients.code', 'like', $like);
+                });
+            } else {
+                $query->where(function ($allq) use ($like) {
+                    $allq->where('sales.Ref', 'like', $like)
+                        ->orWhere('clients.name', 'like', $like)
+                        ->orWhere('clients.phone', 'like', $like)
+                        ->orWhereExists(function ($sub) use ($like) {
+                            $sub->select(DB::raw(1))
+                                ->from('sale_details as sd')
+                                ->join('products as p', 'p.id', '=', 'sd.product_id')
+                                ->whereColumn('sd.sale_id', 'sales.id')
+                                ->where(function ($pq) use ($like) {
+                                    $pq->where('p.name', 'like', $like)
+                                        ->orWhere('p.code', 'like', $like)
+                                        ->orWhere('p.alt_model_number', 'like', $like);
+                                });
+                        });
+                });
+            }
+        }
+
+        $total = (clone $query)->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = min($page, $lastPage);
+
+        $rows = $query
+            ->select([
+                'sales.id',
+                'sales.Ref',
+                'sales.date',
+                'sales.shipping_status',
+                'sales.payment_statut',
+                'sales.GrandTotal',
+                'sales.paid_amount',
+                'clients.name as customer_name',
+                'clients.phone as customer_phone',
+                'warehouses.name as warehouse_name',
+            ])
+            ->orderByDesc('sales.date')
+            ->orderByDesc('sales.id')
+            ->offset(($page - 1) * $perPage)
+            ->limit($perPage)
+            ->get();
+
+        $saleIds = $rows->pluck('id')->all();
+        $detailsBySale = collect();
+        if (! empty($saleIds)) {
+            $detailsBySale = DB::table('sale_details as sd')
+                ->join('products as p', 'p.id', '=', 'sd.product_id')
+                ->whereIn('sd.sale_id', $saleIds)
+                ->select(['sd.sale_id', 'sd.quantity', 'p.name', 'p.code', 'p.alt_model_number'])
+                ->get()
+                ->groupBy('sale_id');
+        }
+
+        $items = $rows->map(function ($r) use ($detailsBySale) {
+            $prods = $detailsBySale->get($r->id, collect())->map(fn ($d) => [
+                'name' => (string) $d->name,
+                'code' => (string) ($d->alt_model_number ?: $d->code),
+                'qty' => (float) $d->quantity,
+            ])->values()->all();
+
+            $grand = round((float) $r->GrandTotal, 2);
+            $paid = round((float) $r->paid_amount, 2);
+
+            return [
+                'id' => (int) $r->id,
+                'Ref' => (string) $r->Ref,
+                'date' => (string) $r->date,
+                'customer_name' => (string) $r->customer_name,
+                'customer_phone' => (string) ($r->customer_phone ?? ''),
+                'warehouse_name' => (string) ($r->warehouse_name ?? '-'),
+                'shipping_status' => (string) ($r->shipping_status ?: 'pending'),
+                'payment_statut' => (string) ($r->payment_statut ?: 'unpaid'),
+                'GrandTotal' => $grand,
+                'paid_amount' => $paid,
+                'due' => round(max(0, $grand - $paid), 2),
+                'products' => $prods,
+            ];
+        })->values();
+
+        return response()->json([
+            'items' => $items,
+            'meta' => [
+                'current_page' => $page,
+                'last_page' => $lastPage,
+                'per_page' => $perPage,
+                'total' => $total,
+            ],
+        ]);
+    }
 }
 

@@ -42,6 +42,277 @@ class SupplierPaymentController extends BaseController
         ]);
     }
 
+    public function listing(Request $request)
+    {
+        $this->authorizeForUser($request->user('api'), 'view', PaymentPurchase::class);
+
+        $tz = config('app.timezone', 'Asia/Karachi');
+        $today = Carbon::today($tz);
+        $todayStr = $today->toDateString();
+        $monthStartStr = $today->copy()->startOfMonth()->toDateString();
+        $monthEndStr = $today->copy()->endOfMonth()->toDateString();
+
+        $providerId = $request->filled('provider_id') ? (int) $request->input('provider_id') : null;
+        $methodId = $request->filled('payment_method_id') ? (int) $request->input('payment_method_id') : null;
+        $fromDate = $request->filled('from_date') ? (string) $request->input('from_date') : null;
+        $toDate = $request->filled('to_date') ? (string) $request->input('to_date') : null;
+        $search = trim((string) $request->input('search', ''));
+        $perPage = min(100, max(10, (int) $request->input('per_page', 10)));
+        $page = max(1, (int) $request->input('page', 1));
+
+        // Precompute current remaining due & next due date per supplier (matching Supplier Aging / Recovery Desk)
+        $effDueExpr = "COALESCE(DATE(payment_due_date), DATE_ADD(DATE(date), INTERVAL COALESCE(payment_due_days, 15) DAY))";
+        $purchaseDueByProvider = DB::table('purchases')
+            ->whereNull('deleted_at')
+            ->where('statut', 'received')
+            ->whereRaw('(GrandTotal - paid_amount) > 0.009')
+            ->selectRaw("
+                provider_id,
+                COALESCE(SUM(GREATEST(0, GrandTotal - paid_amount)), 0) as bills_due,
+                MIN({$effDueExpr}) as next_due_date,
+                MIN(CASE WHEN {$effDueExpr} >= ? THEN {$effDueExpr} END) as next_upcoming_due_date,
+                COALESCE(SUM(CASE WHEN {$effDueExpr} < ? THEN GREATEST(0, GrandTotal - paid_amount) ELSE 0 END), 0) as overdue_amount
+            ", [$todayStr, $todayStr])
+            ->groupBy('provider_id')
+            ->get()
+            ->keyBy('provider_id');
+
+        $providersMap = DB::table('providers')
+            ->whereNull('deleted_at')
+            ->get(['id', 'name', 'phone', 'city', 'opening_balance'])
+            ->keyBy('id');
+
+        $supplierBalanceInfo = function (int $pid) use ($providersMap, $purchaseDueByProvider, $todayStr): array {
+            $prov = $providersMap->get($pid);
+            $pRow = $purchaseDueByProvider->get($pid);
+            $ob = round(max(0, (float) ($prov->opening_balance ?? 0)), 2);
+            $billsDue = round((float) ($pRow->bills_due ?? 0), 2);
+            $remainingDue = round($ob + $billsDue, 2);
+            $nextDue = $pRow->next_due_date ?? null;
+            $upcomingDue = $pRow->next_upcoming_due_date ?? null;
+            $overdueAmt = round((float) ($pRow->overdue_amount ?? 0), 2);
+
+            return [
+                'provider_name' => (string) ($prov->name ?? 'Unknown Supplier'),
+                'provider_phone' => (string) ($prov->phone ?? ''),
+                'provider_city' => (string) ($prov->city ?? ''),
+                'remaining_due' => $remainingDue,
+                'bills_due' => $billsDue,
+                'opening_balance' => $ob,
+                'overdue_amount' => $overdueAmt,
+                'next_due_date' => $nextDue,
+                'next_upcoming_due_date' => $upcomingDue,
+                'is_overdue' => $nextDue !== null && $nextDue < $todayStr,
+            ];
+        };
+
+        $records = [];
+
+        // 1. Multi-invoice / opening-balance Supplier Payments
+        $spQuery = SupplierPayment::with([
+            'paymentMethod:id,name',
+            'account:id,account_name,account_num',
+            'user:id,username',
+            'allocations' => fn ($q) => $q->with('purchase:id,Ref')->whereNull('deleted_at'),
+        ])->where(function ($q) {
+            $q->whereNull('status')->orWhere('status', '!=', 'cancelled');
+        });
+
+        if ($providerId) {
+            $spQuery->where('provider_id', $providerId);
+        }
+        if ($methodId) {
+            $spQuery->where('payment_method_id', $methodId);
+        }
+        if ($fromDate) {
+            $spQuery->whereDate('payment_date', '>=', $fromDate);
+        }
+        if ($toDate) {
+            $spQuery->whereDate('payment_date', '<=', $toDate);
+        }
+
+        foreach ($spQuery->get() as $sp) {
+            $pid = (int) $sp->provider_id;
+            $bal = $supplierBalanceInfo($pid);
+            $allocRefs = $sp->allocations
+                ->map(fn ($a) => optional($a->purchase)->Ref)
+                ->filter()
+                ->values()
+                ->all();
+            if ((float) ($sp->opening_balance_amount ?? 0) > 0) {
+                array_unshift($allocRefs, 'Opening Balance');
+            }
+
+            $sourceDetails = [];
+            if ($sp->account) {
+                $sourceDetails[] = trim($sp->account->account_name . ($sp->account->account_num ? ' (' . $sp->account->account_num . ')' : ''));
+            }
+            if (! empty($sp->bank_name)) {
+                $sourceDetails[] = 'Bank: ' . $sp->bank_name;
+            }
+            if (! empty($sp->cheque_number)) {
+                $sourceDetails[] = 'Cheque #' . $sp->cheque_number . ($sp->cheque_status ? ' (' . $sp->cheque_status . ')' : '');
+            }
+            if (! empty($sp->transaction_reference)) {
+                $sourceDetails[] = 'Txn: ' . $sp->transaction_reference;
+            }
+
+            $dateStr = $sp->payment_date ? Carbon::parse($sp->payment_date)->toDateString() : '';
+
+            $records[] = [
+                'key' => 'sp-' . $sp->id,
+                'source_type' => 'supplier_payment',
+                'payment_date' => $dateStr,
+                'sort_ts' => $dateStr ? Carbon::parse($dateStr)->timestamp : 0,
+                'sort_id' => (int) $sp->id,
+                'reference' => (string) ($sp->reference ?: ('SP-' . $sp->id)),
+                'provider_id' => $pid,
+                'provider_name' => $bal['provider_name'],
+                'provider_phone' => $bal['provider_phone'],
+                'provider_city' => $bal['provider_city'],
+                'amount' => round((float) $sp->amount, 2),
+                'payment_method_id' => (int) ($sp->payment_method_id ?? 0),
+                'payment_method' => (string) (optional($sp->paymentMethod)->name ?: 'Cash'),
+                'source_details' => implode(' · ', $sourceDetails),
+                'allocated_refs' => $allocRefs,
+                'remaining_due' => $bal['remaining_due'],
+                'bills_due' => $bal['bills_due'],
+                'opening_balance' => $bal['opening_balance'],
+                'overdue_amount' => $bal['overdue_amount'],
+                'next_due_date' => $bal['next_due_date'],
+                'next_upcoming_due_date' => $bal['next_upcoming_due_date'],
+                'is_overdue' => $bal['is_overdue'],
+                'recorded_by' => (string) (optional($sp->user)->username ?: 'System'),
+                'notes' => (string) ($sp->notes ?? ''),
+            ];
+        }
+
+        // 2. Standalone Purchase Payments (not linked to a supplier_payment_id)
+        $ppQuery = PaymentPurchase::with([
+            'purchase:id,Ref,provider_id',
+            'payment_method:id,name',
+            'account:id,account_name,account_num',
+            'user:id,username',
+        ])
+            ->whereNull('deleted_at')
+            ->whereNull('supplier_payment_id')
+            ->whereHas('purchase', fn ($q) => $q->whereNull('deleted_at'));
+
+        if ($providerId) {
+            $ppQuery->whereHas('purchase', fn ($q) => $q->where('provider_id', $providerId));
+        }
+        if ($methodId) {
+            $ppQuery->where('payment_method_id', $methodId);
+        }
+        if ($fromDate) {
+            $ppQuery->whereDate('date', '>=', $fromDate);
+        }
+        if ($toDate) {
+            $ppQuery->whereDate('date', '<=', $toDate);
+        }
+
+        foreach ($ppQuery->get() as $pp) {
+            if (! $pp->purchase) {
+                continue;
+            }
+            $pid = (int) $pp->purchase->provider_id;
+            $bal = $supplierBalanceInfo($pid);
+            $sourceDetails = [];
+            if ($pp->account) {
+                $sourceDetails[] = trim($pp->account->account_name . ($pp->account->account_num ? ' (' . $pp->account->account_num . ')' : ''));
+            }
+            $dateStr = $pp->date ? Carbon::parse($pp->date)->toDateString() : '';
+
+            $records[] = [
+                'key' => 'pp-' . $pp->id,
+                'source_type' => 'purchase_payment',
+                'payment_date' => $dateStr,
+                'sort_ts' => $dateStr ? Carbon::parse($dateStr)->timestamp : 0,
+                'sort_id' => (int) $pp->id,
+                'reference' => (string) ($pp->Ref ?: ('PP-' . $pp->id)),
+                'provider_id' => $pid,
+                'provider_name' => $bal['provider_name'],
+                'provider_phone' => $bal['provider_phone'],
+                'provider_city' => $bal['provider_city'],
+                'amount' => round((float) $pp->montant, 2),
+                'payment_method_id' => (int) ($pp->payment_method_id ?? 0),
+                'payment_method' => (string) (optional($pp->payment_method)->name ?: 'Cash'),
+                'source_details' => implode(' · ', $sourceDetails),
+                'allocated_refs' => array_filter([(string) ($pp->purchase->Ref ?? '')]),
+                'remaining_due' => $bal['remaining_due'],
+                'bills_due' => $bal['bills_due'],
+                'opening_balance' => $bal['opening_balance'],
+                'overdue_amount' => $bal['overdue_amount'],
+                'next_due_date' => $bal['next_due_date'],
+                'next_upcoming_due_date' => $bal['next_upcoming_due_date'],
+                'is_overdue' => $bal['is_overdue'],
+                'recorded_by' => (string) (optional($pp->user)->username ?: 'System'),
+                'notes' => (string) ($pp->notes ?? ''),
+            ];
+        }
+
+        // Apply free-text search across supplier, ref, payment source, allocated bills, notes
+        if ($search !== '') {
+            $needle = mb_strtolower($search);
+            $records = array_values(array_filter($records, function ($r) use ($needle) {
+                $hay = mb_strtolower(
+                    $r['provider_name'] . ' ' .
+                    $r['provider_phone'] . ' ' .
+                    $r['reference'] . ' ' .
+                    $r['payment_method'] . ' ' .
+                    $r['source_details'] . ' ' .
+                    implode(' ', $r['allocated_refs']) . ' ' .
+                    $r['notes'] . ' ' .
+                    $r['recorded_by']
+                );
+                return str_contains($hay, $needle);
+            }));
+        }
+
+        usort($records, fn ($a, $b) => [$b['sort_ts'], $b['sort_id']] <=> [$a['sort_ts'], $a['sort_id']]);
+
+        $totalPaidFiltered = round(array_sum(array_column($records, 'amount')), 2);
+        $paidToday = 0.0;
+        $paidThisMonth = 0.0;
+        $uniqueSuppliersDue = [];
+        foreach ($records as $r) {
+            if ($r['payment_date'] === $todayStr) {
+                $paidToday += $r['amount'];
+            }
+            if ($r['payment_date'] >= $monthStartStr && $r['payment_date'] <= $monthEndStr) {
+                $paidThisMonth += $r['amount'];
+            }
+            if (! isset($uniqueSuppliersDue[$r['provider_id']])) {
+                $uniqueSuppliersDue[$r['provider_id']] = $r['remaining_due'];
+            }
+        }
+
+        $totalRows = count($records);
+        $lastPage = max(1, (int) ceil($totalRows / $perPage));
+        $page = min($page, $lastPage);
+        $pagedItems = array_slice($records, ($page - 1) * $perPage, $perPage);
+
+        return response()->json([
+            'kpis' => [
+                'total_paid_filtered' => $totalPaidFiltered,
+                'payments_count' => $totalRows,
+                'suppliers_paid_count' => count($uniqueSuppliersDue),
+                'total_remaining_due' => round(array_sum($uniqueSuppliersDue), 2),
+                'paid_today' => round($paidToday, 2),
+                'paid_this_month' => round($paidThisMonth, 2),
+            ],
+            'items' => $pagedItems,
+            'meta' => [
+                'current_page' => $page,
+                'last_page' => $lastPage,
+                'per_page' => $perPage,
+                'total' => $totalRows,
+            ],
+            'providers' => Provider::whereNull('deleted_at')->orderBy('name')->get(['id', 'name']),
+            'payment_methods' => PaymentMethod::whereNull('deleted_at')->orderBy('name')->get(['id', 'name']),
+        ]);
+    }
+
     public function outstanding(Request $request)
     {
         $this->authorizeForUser($request->user('api'), 'view', PaymentPurchase::class);

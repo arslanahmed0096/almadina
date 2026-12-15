@@ -2502,6 +2502,19 @@
                                 <span class="checkmark"></span>
                               </label>
                             </b-col>
+                            <!-- Supplier Recovery & Payable Desk -->
+                            <b-col md="6">
+                              <label class="checkbox checkbox-outline-primary">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  v-model="permissions"
+                                  value="Supplier_Recovery_Desk"
+                                >
+                                <span>Supplier Recovery &amp; Payable Desk</span>
+                                <span class="checkmark"></span>
+                              </label>
+                            </b-col>
                             <!--Suppliers ADD -->
                             <b-col md="6">
                               <label class="checkbox checkbox-outline-primary">

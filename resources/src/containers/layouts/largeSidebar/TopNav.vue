@@ -86,17 +86,35 @@
         </b-dropdown>
       </div>
 
+      <!-- Incoming Transfer Blinking Alert Pill -->
+      <button
+        v-if="hasIncomingTransferNotification"
+        type="button"
+        class="transfer-alert-pill"
+        @click="openFirstIncomingTransfer"
+        title="You have incoming stock transfer(s) to receive"
+      >
+        <lucide-icon name="truck" class="transfer-alert-pill-icon" />
+        <span class="transfer-alert-pill-text">
+          Incoming Transfer ({{ incomingTransferNotifications.length }})
+        </span>
+      </button>
+
       <!-- Notifications -->
-      <div class="dropdown">
+      <div class="dropdown" :class="{ 'transfer-bell-alert': hasIncomingTransferNotification }">
         <b-dropdown
           id="notif-dd"
           right
-          toggle-class="dropdown-toggle-no-caret"
+          :toggle-class="['dropdown-toggle-no-caret', hasIncomingTransferNotification ? 'transfer-bell-blink' : '']"
           no-caret
         >
           <template slot="button-content">
-            <span class="badge badge-primary" v-if="notificationCount > 0">{{ notificationCount }}</span>
-            <lucide-icon name="bell" />
+            <span
+              class="badge"
+              :class="hasIncomingTransferNotification ? 'badge-danger transfer-badge-blink' : 'badge-primary'"
+              v-if="notificationCount > 0"
+            >{{ notificationCount }}</span>
+            <lucide-icon name="bell" :class="{ 'transfer-bell-ring': hasIncomingTransferNotification }" />
           </template>
           <vue-perfect-scrollbar
             :settings="{ suppressScrollX: true, wheelPropagation: false }"
@@ -114,11 +132,12 @@
             </div>
             <div
               class="notification-item"
+              :class="{ 'transfer-notif-item-blink': Number(notification.transfer_id) > 0 }"
               v-for="notification in transfer_notifications"
               :key="notification.id"
             >
               <div class="notif-icon">
-                <lucide-icon class="text-warning" name="truck" />
+                <lucide-icon :class="Number(notification.transfer_id) > 0 ? 'text-danger' : 'text-warning'" name="truck" />
               </div>
               <div class="notif-content">
                 <a href="#" @click.prevent="openTransferNotification(notification)">
@@ -217,6 +236,12 @@ export default {
     notificationCount() {
       return (this.notifs_alert > 0 ? 1 : 0) + this.unread_transfer_notifications;
     },
+    incomingTransferNotifications() {
+      return (this.transfer_notifications || []).filter(n => Number(n && n.transfer_id) > 0);
+    },
+    hasIncomingTransferNotification() {
+      return this.incomingTransferNotifications.length > 0;
+    },
 
   },
 
@@ -261,6 +286,15 @@ export default {
         this.markTransferNotificationRead(notification.id).catch(() => {});
       }
       this.$router.push(notification.url).catch(() => {});
+    },
+
+    openFirstIncomingTransfer() {
+      const first = this.incomingTransferNotifications[0];
+      if (first) {
+        this.openTransferNotification(first);
+      } else {
+        this.$router.push("/app/transfers/list").catch(() => {});
+      }
     },
 
     closeMegaMenu() {
@@ -309,7 +343,7 @@ export default {
     this.refreshTransferNotifications();
     this.notificationRefreshTimer = window.setInterval(() => {
       this.refreshTransferNotifications();
-    }, 60000);
+    }, 20000);
 
     // Apply dark theme class on mount if dark mode is enabled
     if (this.getThemeMode.dark) {
@@ -328,6 +362,95 @@ export default {
 </script>
 
 <style>
+@keyframes transferBellBlink {
+  0%, 100% {
+    background: #fef2f2 !important;
+    border-color: #ef4444 !important;
+    color: #dc2626 !important;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7) !important;
+  }
+  50% {
+    background: #fee2e2 !important;
+    border-color: #dc2626 !important;
+    color: #b91c1c !important;
+    box-shadow: 0 0 0 7px rgba(239, 68, 68, 0) !important;
+  }
+}
+
+@keyframes transferBellRing {
+  0%, 100% { transform: rotate(0deg); }
+  15% { transform: rotate(16deg); }
+  30% { transform: rotate(-14deg); }
+  45% { transform: rotate(10deg); }
+  60% { transform: rotate(-8deg); }
+  75% { transform: rotate(4deg); }
+}
+
+@keyframes transferPillBlink {
+  0%, 100% {
+    background: #dc2626;
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.65);
+    opacity: 1;
+  }
+  50% {
+    background: #b91c1c;
+    box-shadow: 0 0 0 6px rgba(220, 38, 38, 0);
+    opacity: 0.78;
+  }
+}
+
+@keyframes transferItemBlink {
+  0%, 100% { background-color: #fef2f2; }
+  50% { background-color: #fee2e2; }
+}
+
+.main-header .transfer-bell-blink,
+.main-header .dropdown .dropdown-toggle-no-caret.transfer-bell-blink,
+.main-header button.dropdown-toggle-no-caret.transfer-bell-blink {
+  animation: transferBellBlink 1.1s ease-in-out infinite !important;
+}
+
+.main-header .transfer-bell-ring {
+  display: inline-flex;
+  animation: transferBellRing 1.3s ease-in-out infinite;
+  transform-origin: top center;
+}
+
+.main-header .transfer-badge-blink {
+  animation: transferPillBlink 1.1s ease-in-out infinite;
+}
+
+.main-header .transfer-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  animation: transferPillBlink 1.15s ease-in-out infinite;
+}
+
+.main-header .transfer-alert-pill:hover {
+  background: #991b1b;
+}
+
+.main-header .transfer-alert-pill-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.main-header .transfer-notif-item-blink {
+  border-left: 3px solid #dc2626;
+  animation: transferItemBlink 1.4s ease-in-out infinite;
+}
+
 /* Non-scoped styles for Bootstrap Vue dropdown buttons */
 .main-header .dropdown .dropdown-toggle-no-caret,
 .main-header .dropdown-toggle-no-caret,

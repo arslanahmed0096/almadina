@@ -44,7 +44,7 @@
             </b-row>
 
             <!-- Product Search -->
-            <b-form-group label="Search Product by Code or Name" class="mb-3">
+            <b-form-group label="Search Product by Alt Model, Code or Name" class="mb-3">
               <div class="position-relative">
                 <b-input-group>
                   <b-input-group-prepend is-text style="background: #f8f9fc; border-color: #ced4da;">
@@ -55,7 +55,7 @@
                     v-model="searchQuery"
                     @input="onSearchInput"
                     @focus="showDropdown = searchResults.length > 0"
-                    placeholder="Type item code (e.g. AME-AIR-260045) or product name..."
+                    placeholder="Type alt model (e.g. SIG-S621W-AC), code, or product name..."
                     autocomplete="off"
                   />
                   <b-input-group-append v-if="searchQuery">
@@ -76,7 +76,7 @@
                     @mousedown.prevent="addProduct(item)"
                   >
                     <div>
-                      <div class="font-weight-bold text-dark">{{ item.code }}</div>
+                      <div class="font-weight-bold text-primary">{{ item.alt_model_number || item.code }} <span class="small text-muted font-weight-normal">({{ item.code }})</span></div>
                       <div class="small text-muted">{{ item.name }}</div>
                     </div>
                     <div class="text-right small text-nowrap ml-2">
@@ -107,8 +107,8 @@
                 <tbody>
                   <tr v-for="(item, idx) in selectedItems" :key="item.key">
                     <td class="align-middle">
-                      <div class="font-weight-bold">{{ item.code }}</div>
-                      <div class="small text-muted">{{ item.name }}</div>
+                      <div class="font-weight-bold text-primary">{{ item.alt_model_number || item.code }}</div>
+                      <div class="small text-muted">{{ item.code }} · {{ item.name }}</div>
                     </td>
                     <td class="align-middle">
                       <b-form-select
@@ -280,6 +280,14 @@
               <b-form-input v-model="config.footerText" :readonly="branchLocked" :disabled="branchLocked" @change="savePrefs" />
             </b-form-group>
 
+            <b-form-group label="Tag Identifier Display">
+              <b-form-select
+                v-model="config.codeDisplay"
+                :options="codeDisplayOptions"
+                @change="savePrefs"
+              />
+            </b-form-group>
+
             <div class="d-flex flex-wrap mb-3" style="gap: 14px;">
               <b-form-checkbox v-model="config.showModelName" @change="savePrefs">
                 Show Product Model / Name
@@ -340,8 +348,8 @@
             <div class="pt-body" :style="preprintedOffsetStyle">
               <div class="pt-left">
                 <div class="pt-code-pill">
-                  <span class="pt-code-label">Item Code:</span>
-                  <strong class="pt-code-value">{{ tag.code }}</strong>
+                  <span class="pt-code-label">{{ tagCodeLabel }}</span>
+                  <strong class="pt-code-value">{{ resolveTagCode(tag) }}</strong>
                 </div>
                 <div v-if="config.showModelName && tag.name" class="pt-model-name">
                   {{ tag.name }}
@@ -418,9 +426,14 @@ export default {
         subtitle: "— Attock's No. 1 —",
         storeTitle: "AL-MADINA ELECTRONICS",
         footerText: "Largest Variety | Best Prices • Ph: 0314-4901626",
+        codeDisplay: "alt_model",
         showModelName: false,
         hideOrigWhenNotHigher: true
       },
+      codeDisplayOptions: [
+        { value: "alt_model", text: "Alternative Model (Recommended — e.g. SIG-S621W-AC)" },
+        { value: "code", text: "Internal Item Code (e.g. AME-AIR-260045)" }
+      ],
       printModeOptions: [
         { value: "color", text: "Full Color Tag (Reference Design / Color Printer)" },
         { value: "thermal_bw", text: "TSC TE244 — Thermal B&W (Plain White Roll)" },
@@ -466,12 +479,16 @@ export default {
         transform: `translate(${Number(this.config.offsetX) || 0}mm, ${Number(this.config.offsetY) || 0}mm)`
       };
     },
+    tagCodeLabel() {
+      return this.config.codeDisplay === "code" ? "Item Code:" : "Model:";
+    },
     previewItems() {
       if (!this.selectedItems.length) {
         return [
           {
             key: "sample",
             code: "AME-AIR-260045",
+            alt_model_number: "SIG-S621W-AC",
             name: "SAMPLE PRODUCT MODEL",
             origPrice: 28750,
             nowPrice: 26900
@@ -481,6 +498,7 @@ export default {
       return this.selectedItems.map(item => ({
         key: item.key,
         code: item.code,
+        alt_model_number: item.alt_model_number || item.code,
         name: item.name,
         originalSource: item.originalSource,
         origPrice: this.effectiveOriginalPrice(item),
@@ -741,6 +759,12 @@ export default {
       if (this.config.hideOrigWhenNotHigher && orig <= now) return false;
       return true;
     },
+    resolveTagCode(tag) {
+      if (this.config.codeDisplay === "code") {
+        return tag.code || "";
+      }
+      return tag.alt_model_number || tag.code || "";
+    },
     formatTagPrice(value) {
       const num = Math.round(Number(value || 0));
       return num.toLocaleString("en-US");
@@ -763,6 +787,7 @@ export default {
         for (let i = 0; i < qty; i++) {
           tags.push({
             code: item.code,
+            alt_model_number: item.alt_model_number || item.code,
             name: item.name,
             originalSource: item.originalSource,
             origPrice,
@@ -797,8 +822,8 @@ export default {
               <div class="pt-body" style="${offsetStyle}">
                 <div class="pt-left">
                   <div class="pt-code-pill">
-                    <span class="pt-code-label">Item Code:</span>
-                    <strong class="pt-code-value">${this.escapeHtml(tag.code)}</strong>
+                    <span class="pt-code-label">${this.escapeHtml(this.tagCodeLabel)}</span>
+                    <strong class="pt-code-value">${this.escapeHtml(this.resolveTagCode(tag))}</strong>
                   </div>
                   ${this.config.showModelName && tag.name ? `<div class="pt-model-name">${this.escapeHtml(tag.name)}</div>` : ""}
                   ${

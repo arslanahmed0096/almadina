@@ -24,7 +24,11 @@
                 @input="fetchDesk(1)"
               />
             </div>
-            <b-button size="sm" variant="light" @click="fetchDesk(meta.current_page)">
+            <b-button
+              size="sm"
+              style="background: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; font-weight: 600;"
+              @click="fetchDesk(meta.current_page)"
+            >
               <lucide-icon name="refresh-cw" class="mr-1" />
               Refresh
             </b-button>
@@ -33,72 +37,110 @@
       </div>
     </div>
 
-    <!-- 4 KPI Cards -->
-    <b-row class="mb-4">
-      <b-col xl="3" md="6" class="mb-3">
-        <div class="crd-kpi-card">
-          <div class="crd-kpi-icon" style="background: #6d28d9;">
-            <lucide-icon name="wallet" />
-          </div>
-          <div class="crd-kpi-body">
-            <div class="crd-kpi-label">Total Remaining from Customers</div>
-            <div class="crd-kpi-value">{{ currency }} {{ formatMoney(kpis.total_outstanding) }}</div>
-            <div class="crd-kpi-sub">
-              {{ counts.all }} customer(s) with balance · Total Received:
-              <strong>{{ currency }} {{ formatMoney(kpis.total_received_all_time) }}</strong>
-            </div>
-          </div>
-        </div>
-      </b-col>
+    <!-- Unified Module Tabs: Recovery Desk | Balance Dashboard | Entries -->
+    <div class="crd-main-tabs mb-3">
+      <button
+        type="button"
+        :class="['crd-main-tab-btn', { active: activeMainTab === 'recovery' }]"
+        @click="activeMainTab = 'recovery'"
+      >
+        <lucide-icon name="wallet" class="mr-2" />
+        Recovery Desk
+        <span v-if="counts.overdue > 0" class="badge badge-danger ml-2">{{ counts.overdue }}</span>
+      </button>
+      <button
+        type="button"
+        :class="['crd-main-tab-btn', { active: activeMainTab === 'dashboard' }]"
+        @click="activeMainTab = 'dashboard'"
+      >
+        <lucide-icon name="bar-chart-2" class="mr-2" />
+        Balance Dashboard
+      </button>
+      <button
+        type="button"
+        :class="['crd-main-tab-btn', { active: activeMainTab === 'entries' }]"
+        @click="activeMainTab = 'entries'"
+      >
+        <lucide-icon name="list" class="mr-2" />
+        Entries
+      </button>
+    </div>
 
-      <b-col xl="3" md="6" class="mb-3">
-        <div class="crd-kpi-card crd-kpi-clickable" @click="switchQueue('overdue')">
-          <div class="crd-kpi-icon" style="background: #dc2626;">
-            <lucide-icon name="alert-triangle" />
-          </div>
-          <div class="crd-kpi-body">
-            <div class="crd-kpi-label">Overdue — Call Immediately</div>
-            <div class="crd-kpi-value text-danger">{{ currency }} {{ formatMoney(kpis.overdue_amount) }}</div>
-            <div class="crd-kpi-sub">
-              <strong>{{ counts.overdue }}</strong> customer(s) past due date
-            </div>
+    <!-- TAB 1: RECOVERY DESK -->
+    <template v-if="activeMainTab === 'recovery'">
+    <!-- 5 KPI Cards -->
+    <div class="crd-kpi-grid mb-4">
+      <div class="crd-kpi-card crd-kpi-clickable" @click="switchQueue('all')">
+        <div class="crd-kpi-icon" style="background: #6d28d9;">
+          <lucide-icon name="wallet" />
+        </div>
+        <div class="crd-kpi-body">
+          <div class="crd-kpi-label">Total Remaining from Customers</div>
+          <div class="crd-kpi-value">{{ currency }} {{ formatMoney(kpis.total_outstanding) }}</div>
+          <div class="crd-kpi-sub">
+            {{ counts.all }} customer(s) · Received:
+            <strong>{{ currency }} {{ formatMoney(kpis.total_received_all_time) }}</strong>
           </div>
         </div>
-      </b-col>
+      </div>
 
-      <b-col xl="3" md="6" class="mb-3">
-        <div class="crd-kpi-card crd-kpi-clickable" @click="switchQueue('due_today')">
-          <div class="crd-kpi-icon" style="background: #f59e0b;">
-            <lucide-icon name="clock" />
-          </div>
-          <div class="crd-kpi-body">
-            <div class="crd-kpi-label">Due Today &amp; Next 2 Days</div>
-            <div class="crd-kpi-value" style="color: #b45309;">
-              {{ currency }} {{ formatMoney(kpis.due_today_amount + kpis.due_soon_amount) }}
-            </div>
-            <div class="crd-kpi-sub">
-              Due Today: <strong>{{ counts.due_today }}</strong> · Next 2 Days: <strong>{{ counts.due_soon }}</strong>
-            </div>
+      <div class="crd-kpi-card crd-kpi-clickable" @click="switchQueue('overdue')">
+        <div class="crd-kpi-icon" style="background: #dc2626;">
+          <lucide-icon name="alert-triangle" />
+        </div>
+        <div class="crd-kpi-body">
+          <div class="crd-kpi-label">Overdue — Call Immediately</div>
+          <div class="crd-kpi-value text-danger">{{ currency }} {{ formatMoney(kpis.overdue_amount) }}</div>
+          <div class="crd-kpi-sub">
+            <strong>{{ counts.overdue }}</strong> customer(s) past due date
           </div>
         </div>
-      </b-col>
+      </div>
 
-      <b-col xl="3" md="6" class="mb-3">
-        <div class="crd-kpi-card">
-          <div class="crd-kpi-icon" style="background: #10b981;">
-            <lucide-icon name="check-circle" />
+      <div class="crd-kpi-card crd-kpi-clickable" @click="switchQueue('due_today')">
+        <div class="crd-kpi-icon" style="background: #f59e0b;">
+          <lucide-icon name="clock" />
+        </div>
+        <div class="crd-kpi-body">
+          <div class="crd-kpi-label">Due Today</div>
+          <div class="crd-kpi-value" style="color: #b45309;">
+            {{ currency }} {{ formatMoney(kpis.due_today_amount) }}
           </div>
-          <div class="crd-kpi-body">
-            <div class="crd-kpi-label">Received (Today / This Month)</div>
-            <div class="crd-kpi-value text-success">{{ currency }} {{ formatMoney(kpis.received_today) }}</div>
-            <div class="crd-kpi-sub">
-              This Month: <strong>{{ currency }} {{ formatMoney(kpis.received_this_month) }}</strong> ·
-              Calls Today: <strong>{{ kpis.followups_today }}</strong>
-            </div>
+          <div class="crd-kpi-sub">
+            <strong>{{ counts.due_today }}</strong> customer(s) due today
           </div>
         </div>
-      </b-col>
-    </b-row>
+      </div>
+
+      <div class="crd-kpi-card crd-kpi-clickable" @click="switchQueue('due_soon')">
+        <div class="crd-kpi-icon" style="background: #0284c7;">
+          <lucide-icon name="calendar" />
+        </div>
+        <div class="crd-kpi-body">
+          <div class="crd-kpi-label">Due in 2 Days</div>
+          <div class="crd-kpi-value" style="color: #0369a1;">
+            {{ currency }} {{ formatMoney(kpis.due_soon_amount) }}
+          </div>
+          <div class="crd-kpi-sub">
+            <strong>{{ counts.due_soon }}</strong> customer(s) due in next 2 days
+          </div>
+        </div>
+      </div>
+
+      <div class="crd-kpi-card">
+        <div class="crd-kpi-icon" style="background: #10b981;">
+          <lucide-icon name="check-circle" />
+        </div>
+        <div class="crd-kpi-body">
+          <div class="crd-kpi-label">Received (Today / Month)</div>
+          <div class="crd-kpi-value text-success">{{ currency }} {{ formatMoney(kpis.received_today) }}</div>
+          <div class="crd-kpi-sub">
+            This Month: <strong>{{ currency }} {{ formatMoney(kpis.received_this_month) }}</strong> ·
+            Calls Today: <strong>{{ kpis.followups_today }}</strong>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- Call Queue Tabs & Table -->
     <b-card class="shadow-sm border-0">
@@ -333,6 +375,15 @@
         <div style="width: 140px;" class="d-none d-md-block"></div>
       </div>
     </b-card>
+    </template>
+
+    <!-- TAB 2 & 3: BALANCE DASHBOARD & ENTRIES -->
+    <template v-else>
+      <customer-balance-dashboard
+        :embedded="true"
+        :external-tab="activeMainTab === 'entries' ? 'entries' : 'dashboard'"
+      />
+    </template>
 
     <!-- Log Call / Follow-Up & History Modal -->
     <b-modal
@@ -465,13 +516,18 @@
 <script>
 import { mapGetters } from "vuex";
 import NProgress from "nprogress";
+import CustomerBalanceDashboard from "./CustomerBalanceDashboard.vue";
 
 export default {
   metaInfo: {
     title: "Customer Recovery Desk"
   },
+  components: {
+    CustomerBalanceDashboard
+  },
   data() {
     return {
+      activeMainTab: "recovery",
       loading: false,
       warehouse_id: null,
       warehouses: [],
@@ -773,6 +829,65 @@ export default {
   border-color: #1e3a8a;
   color: #ffffff;
 }
+
+.crd-main-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 4px;
+  gap: 6px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+
+.crd-main-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 8px 18px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.crd-main-tab-btn:hover {
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.crd-main-tab-btn.active {
+  background: #1e3a8a;
+  color: #ffffff;
+}
+
+.crd-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1360px) {
+  .crd-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .crd-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .crd-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
 
 <style>
@@ -790,10 +905,22 @@ export default {
 .crd-warehouse-select .vs__dropdown-menu {
   background: #ffffff !important;
   color: #1f2937 !important;
-  min-width: 260px;
+  min-width: 340px !important;
+  max-width: 90vw !important;
+  right: 0 !important;
+  left: auto !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 8px;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
+  z-index: 1050;
 }
 .crd-warehouse-select .vs__dropdown-option {
   color: #1f2937 !important;
+  white-space: normal !important;
+  word-break: break-word;
+  line-height: 1.35;
+  padding: 8px 12px !important;
+  font-size: 0.85rem;
 }
 .crd-warehouse-select .vs__dropdown-option--highlight {
   background: #1e3a8a !important;

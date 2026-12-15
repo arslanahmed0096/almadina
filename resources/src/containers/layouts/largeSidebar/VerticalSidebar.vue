@@ -128,6 +128,7 @@
             v-show="currentUserPermissions && (
               currentUserPermissions.includes('Customers_view') ||
               currentUserPermissions.includes('Customer_Recovery_Desk') ||
+              currentUserPermissions.includes('Supplier_Recovery_Desk') ||
               currentUserPermissions.includes('Suppliers_view') ||
               currentUserPermissions.includes('customers_import') ||
               currentUserPermissions.includes('Suppliers_import')
@@ -141,15 +142,9 @@
               <lucide-icon class="submenu-arrow" name="chevron-down" v-if="!isCollapsed" />
             </a>
             <ul class="submenu" v-if="openMenus.includes('People') && !isCollapsed">
-              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('Customers_view') || currentUserPermissions.includes('Customer_Recovery_Desk'))">
-                <router-link to="/app/People/customer-balance-dashboard" class="submenu-link">
-                  <lucide-icon class="submenu-icon" name="bar-chart-2" />
-                  <span>Customer Balance Dashboard</span>
-                </router-link>
-              </li>
               <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('Customer_Recovery_Desk') || currentUserPermissions.includes('Customers_view'))">
                 <router-link to="/app/People/customer-recovery-desk" class="submenu-link">
-                  <lucide-icon class="submenu-icon" name="phone-call" />
+                  <lucide-icon class="submenu-icon" name="wallet" />
                   <span>Customer Recovery Desk</span>
                 </router-link>
               </li>
@@ -188,6 +183,12 @@
                   <lucide-icon class="submenu-icon" name="app-window" />
                   <span>{{ $t('Client_Portal') }}</span>
                 </a>
+              </li>
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('Supplier_Recovery_Desk') || currentUserPermissions.includes('Suppliers_view'))">
+                <router-link to="/app/People/supplier-recovery-desk" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="receipt" />
+                  <span>Supplier Recovery Desk</span>
+                </router-link>
               </li>
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('Suppliers_view')">
                 <router-link to="/app/People/Suppliers" class="submenu-link">
@@ -469,6 +470,12 @@
                 <router-link to="/app/purchases/supplier-payments" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="landmark" />
                   <span>Supplier Payments</span>
+                </router-link>
+              </li>
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('payment_purchases_view') || currentUserPermissions.includes('payment_purchases_add'))">
+                <router-link to="/app/purchases/supplier-payments-list" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="receipt" />
+                  <span>Supplier Payment List</span>
                 </router-link>
               </li>
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('Purchases_add')">
@@ -1517,6 +1524,12 @@
                 <router-link to="/app/reports/product_sales_report" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="shopping-cart" />
                   <span>{{ $t('product_sales_report') }}</span>
+                </router-link>
+              </li>
+              <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('Reports_sales') || currentUserPermissions.includes('Reports_suppliers') || currentUserPermissions.includes('product_sales_report'))">
+                <router-link to="/app/reports/supplier_wise_sales_report" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="truck" />
+                  <span>Supplier-Wise Sales Report</span>
                 </router-link>
               </li>
               <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('product_purchases_report')">

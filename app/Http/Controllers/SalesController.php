@@ -2192,17 +2192,24 @@ class SalesController extends BaseController
 
             }
 
+            $altModel = trim((string) ($detail['product']['alt_model_number'] ?? ''));
+            $catName = trim((string) optional($detail['product']['category'] ?? null)->name);
+
             if ($detail->product_variant_id) {
 
                 $productsVariants = ProductVariant::where('product_id', $detail->product_id)
                     ->where('id', $detail->product_variant_id)->first();
 
-                $data['code'] = $productsVariants->code;
-                $data['name'] = '['.$productsVariants->name.']'.$detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $productsVariants->code;
+                $data['name'] = $altModel !== ''
+                    ? '['.$productsVariants->name.'] '.($catName !== '' ? $catName.' - ' : '').$altModel
+                    : '['.$productsVariants->name.']'.$detail['product']['name'];
 
             } else {
-                $data['code'] = $detail['product']['code'];
-                $data['name'] = $detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $detail['product']['code'];
+                $data['name'] = $altModel !== ''
+                    ? ($catName !== '' ? $catName.' - ' : '').$altModel
+                    : $detail['product']['name'];
             }
 
             $data['quantity'] = $detail->quantity;
@@ -2264,7 +2271,7 @@ class SalesController extends BaseController
         $helpers = new helpers;
         $details = [];
 
-        $sale = Sale::with('details.product.unitSale')
+        $sale = Sale::with('details.product.unitSale', 'details.product.category')
             ->where('deleted_at', '=', null)
             ->findOrFail($id);
         $printSummary = SaleDetail::printableSaleSummary($sale);
@@ -2301,17 +2308,24 @@ class SalesController extends BaseController
 
             }
 
+            $altModel = trim((string) ($detail['product']['alt_model_number'] ?? ''));
+            $catName = trim((string) optional($detail['product']['category'] ?? null)->name);
+
             if ($detail->product_variant_id) {
 
                 $productsVariants = ProductVariant::where('product_id', $detail->product_id)
                     ->where('id', $detail->product_variant_id)->first();
 
-                $data['code'] = $productsVariants->code;
-                $data['name'] = '['.$productsVariants->name.']'.$detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $productsVariants->code;
+                $data['name'] = $altModel !== ''
+                    ? '['.$productsVariants->name.'] '.($catName !== '' ? $catName.' - ' : '').$altModel
+                    : '['.$productsVariants->name.']'.$detail['product']['name'];
 
             } else {
-                $data['code'] = $detail['product']['code'];
-                $data['name'] = $detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $detail['product']['code'];
+                $data['name'] = $altModel !== ''
+                    ? ($catName !== '' ? $catName.' - ' : '').$altModel
+                    : $detail['product']['name'];
             }
 
             $data['quantity'] = number_format($detail->quantity, 2, '.', '');
@@ -3142,7 +3156,7 @@ class SalesController extends BaseController
 
         $details = [];
         $helpers = new helpers;
-        $sale_data = Sale::with(['details.product.unitSale', 'warehouse', 'salesAgent:id,name,phone'])
+        $sale_data = Sale::with(['details.product.unitSale', 'details.product.category', 'warehouse', 'salesAgent:id,name,phone'])
             ->where('deleted_at', '=', null)
             ->findOrFail($id);
         $printSummary = SaleDetail::printableSaleSummary($sale_data);
@@ -3189,16 +3203,23 @@ class SalesController extends BaseController
 
             }
 
+            $altModel = trim((string) ($detail['product']['alt_model_number'] ?? ''));
+            $catName = trim((string) optional($detail['product']['category'] ?? null)->name);
+
             if ($detail->product_variant_id) {
 
                 $productsVariants = ProductVariant::where('product_id', $detail->product_id)
                     ->where('id', $detail->product_variant_id)->first();
 
-                $data['code'] = $productsVariants->code;
-                $data['name'] = '['.$productsVariants->name.']'.$detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $productsVariants->code;
+                $data['name'] = $altModel !== ''
+                    ? '['.$productsVariants->name.'] '.($catName !== '' ? $catName.' - ' : '').$altModel
+                    : '['.$productsVariants->name.']'.$detail['product']['name'];
             } else {
-                $data['code'] = $detail['product']['code'];
-                $data['name'] = $detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $detail['product']['code'];
+                $data['name'] = $altModel !== ''
+                    ? ($catName !== '' ? $catName.' - ' : '').$altModel
+                    : $detail['product']['name'];
             }
 
             $data['detail_id'] = $detail_id += 1;
@@ -3270,7 +3291,7 @@ class SalesController extends BaseController
     {
         $details = [];
         $helpers = new helpers;
-        $sale_data = Sale::with(['details.product.unitSale', 'warehouse', 'salesAgent:id,name,phone'])
+        $sale_data = Sale::with(['details.product.unitSale', 'details.product.category', 'warehouse', 'salesAgent:id,name,phone'])
             ->where('deleted_at', '=', null)
             ->findOrFail($id);
         $printSummary = SaleDetail::printableSaleSummary($sale_data);
@@ -3316,15 +3337,22 @@ class SalesController extends BaseController
                 $unit = null;
             }
 
+            $altModel = trim((string) ($detail['product']['alt_model_number'] ?? ''));
+            $catName = trim((string) optional($detail['product']['category'] ?? null)->name);
+
             if ($detail->product_variant_id) {
                 $productsVariants = ProductVariant::where('product_id', $detail->product_id)
                     ->where('id', $detail->product_variant_id)->first();
 
-                $data['code'] = $productsVariants->code;
-                $data['name'] = '['.$productsVariants->name.']'.$detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $productsVariants->code;
+                $data['name'] = $altModel !== ''
+                    ? '['.$productsVariants->name.'] '.($catName !== '' ? $catName.' - ' : '').$altModel
+                    : '['.$productsVariants->name.']'.$detail['product']['name'];
             } else {
-                $data['code'] = $detail['product']['code'];
-                $data['name'] = $detail['product']['name'];
+                $data['code'] = $altModel !== '' ? $altModel : $detail['product']['code'];
+                $data['name'] = $altModel !== ''
+                    ? ($catName !== '' ? $catName.' - ' : '').$altModel
+                    : $detail['product']['name'];
             }
 
             $data['detail_id'] = $detail_id += 1;

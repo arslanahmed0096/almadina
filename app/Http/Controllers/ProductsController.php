@@ -114,6 +114,7 @@ class ProductsController extends BaseController
 
                     return $query->where('products.name', 'LIKE', "%{$s}%")
                         ->orWhere('products.code', 'LIKE', "%{$s}%")
+                        ->orWhere('products.alt_model_number', 'LIKE', "%{$s}%")
                         ->orWhere(function ($q) use ($s) {
                             $q->whereHas('category', function ($cq) use ($s) {
                                 $cq->where('name', 'LIKE', "%{$s}%");
@@ -184,6 +185,7 @@ class ProductsController extends BaseController
 
             $item['id'] = $product->id;
             $item['code'] = $product->code;
+            $item['alt_model_number'] = $product->alt_model_number;
             $item['category_id'] = $product->category_id;
             $item['brand_id'] = $product->brand_id;
             $item['category'] = optional($product->category)->name;
@@ -389,6 +391,8 @@ class ProductsController extends BaseController
         $subcategories = SubCategory::orderBy('name')->get(['id', 'name', 'category_id']);
         $brands = Brand::whereNull('deleted_at')->get(['id', 'name']);
 
+        $totalProductsAll = Product::visibleTo($user)->whereNull('deleted_at')->count();
+
         return response()->json([
             'warehouses' => $warehouses,
             'categories' => $categories,
@@ -396,6 +400,7 @@ class ProductsController extends BaseController
             'brands' => $brands,
             'products' => $data,
             'totalRows' => $totalRows,
+            'total_products_all' => $totalProductsAll,
             'can_view_inactive_products' => $user->isSuperAdmin(),
         ]);
     }
@@ -857,9 +862,21 @@ class ProductsController extends BaseController
                 $Product->type = $request['type'];
                 $Product->name = $request['name'];
                 $Product->code = $request['code'];
+                $altModelInput = trim((string) ($request['alt_model_number'] ?? ''));
+                $Product->alt_model_number = $altModelInput !== ''
+                    ? strtoupper($altModelInput)
+                    : \App\Services\AltModelNumberGenerator::generate(
+                        (string) $request['name'],
+                        (string) ($request['code'] ?? ''),
+                        null,
+                        ! empty($request['brand_id']) && $request['brand_id'] !== 'null' ? (int) $request['brand_id'] : null
+                    );
                 $Product->Type_barcode = $request['Type_barcode'];
                 $Product->category_id = $request['category_id'];
                 $Product->sub_category_id = $request['sub_category_id'] ?? null;
+                $Product->choki_product_id = isset($request['choki_product_id']) && $request['choki_product_id'] !== '' && $request['choki_product_id'] !== 'null'
+                    ? (int) $request['choki_product_id']
+                    : null;
                 $Product->brand_id = $request['brand_id'];
                 $Product->note = $request['note'];
                 $Product->TaxNet = $request['TaxNet'] ? $request['TaxNet'] : 0;
@@ -1368,12 +1385,37 @@ class ProductsController extends BaseController
                 $Product->type = $request['type'];
                 $Product->name = $request['name'];
                 $Product->code = $request['code'];
+                if ($request->has('alt_model_number')) {
+                    $altModelInput = trim((string) ($request['alt_model_number'] ?? ''));
+                    $Product->alt_model_number = $altModelInput !== ''
+                        ? strtoupper($altModelInput)
+                        : \App\Services\AltModelNumberGenerator::generate(
+                            (string) $request['name'],
+                            (string) ($request['code'] ?? ''),
+                            null,
+                            ! empty($request['brand_id']) && $request['brand_id'] !== 'null' ? (int) $request['brand_id'] : null,
+                            (int) $Product->id
+                        );
+                } elseif (empty($Product->alt_model_number)) {
+                    $Product->alt_model_number = \App\Services\AltModelNumberGenerator::generate(
+                        (string) $request['name'],
+                        (string) ($request['code'] ?? ''),
+                        null,
+                        ! empty($request['brand_id']) && $request['brand_id'] !== 'null' ? (int) $request['brand_id'] : null,
+                        (int) $Product->id
+                    );
+                }
                 $Product->Type_barcode = $request['Type_barcode'];
                 $Product->category_id = $request['category_id'];
                 // normalize optional sub-category (can be null/empty)
                 $Product->sub_category_id = isset($request['sub_category_id']) && $request['sub_category_id'] !== '' && $request['sub_category_id'] !== 'null'
                     ? $request['sub_category_id']
                     : null;
+                if ($request->has('choki_product_id')) {
+                    $Product->choki_product_id = $request['choki_product_id'] !== '' && $request['choki_product_id'] !== 'null' && $request['choki_product_id'] !== null
+                        ? (int) $request['choki_product_id']
+                        : null;
+                }
                 $Product->brand_id = $request['brand_id'] == 'null' ? null : $request['brand_id'];
                 $Product->TaxNet = $request['TaxNet'];
                 $Product->tax_method = $request['tax_method'];
@@ -2027,6 +2069,8 @@ class ProductsController extends BaseController
         $item['id'] = $Product->id;
         $item['type'] = $Product->type;
         $item['code'] = $Product->code;
+        $item['alt_model_number'] = $Product->alt_model_number;
+        $item['choki_product_id'] = $Product->choki_product_id ?: '';
         $item['points'] = $Product->points;
         $item['Type_barcode'] = $Product->Type_barcode;
         $item['name'] = $Product->name;
@@ -2808,6 +2852,12 @@ class ProductsController extends BaseController
         );
         $item['supplier_id'] = $supplier ? (int) $supplier->id : null;
         $item['supplier_name'] = $supplier?->name;
+
+        // Auto-bundle Ref Stand (Choki) metadata for Refrigerators
+        $item['auto_choki'] = \App\Services\RefrigeratorChokiService::resolveChokiForProduct(
+            $Product_data,
+            $warehouse_id ? (int) $warehouse_id : null
+        );
         $item['supplier_tax_status'] = $supplier ? ($supplier->tax_status === 'gst' ? 'gst' : 'non_gst') : null;
 
         // A new purchase should start with the actual terms used on the last
@@ -2959,6 +3009,7 @@ class ProductsController extends BaseController
             'units' => $units,
             'warehouses' => $warehouses,
             'warehouse_locations' => $warehouse_locations,
+            'choki_products' => \App\Services\RefrigeratorChokiService::listChokiProducts(),
             'product_prefix' => $this->getProductPrefix(),
             'next_product_code' => $this->generateNextProductCode(),
         ]);
@@ -3069,6 +3120,7 @@ class ProductsController extends BaseController
             ->where('is_active', 1)
             ->where(function ($q) use ($term) {
                 $q->where('code', 'like', "%{$term}%")
+                    ->orWhere('alt_model_number', 'like', "%{$term}%")
                     ->orWhere('name', 'like', "%{$term}%")
                     ->orWhereHas('variants', function ($vq) use ($term) {
                         $vq->whereNull('deleted_at')
@@ -3084,7 +3136,7 @@ class ProductsController extends BaseController
             ->orderBy('name')
             ->limit(25)
             ->get([
-                'id', 'code', 'name', 'is_variant',
+                'id', 'code', 'alt_model_number', 'name', 'is_variant',
                 'mrp_price', 'company_rb_price', 'price',
                 'wholesale_price', 'min_price', 'fix_price', 'invoice_print_price',
             ]);
@@ -3098,6 +3150,7 @@ class ProductsController extends BaseController
                         'product_id' => $product->id,
                         'variant_id' => $variant->id,
                         'code' => $variant->code ?: $product->code,
+                        'alt_model_number' => $product->alt_model_number ?: ($variant->code ?: $product->code),
                         'name' => trim($product->name . ' - ' . $variant->name),
                         'prices' => [
                             'mrp_price' => (float) ($variant->mrp_price ?: $product->mrp_price ?: 0),
@@ -3116,6 +3169,7 @@ class ProductsController extends BaseController
                     'product_id' => $product->id,
                     'variant_id' => null,
                     'code' => $product->code,
+                    'alt_model_number' => $product->alt_model_number ?: $product->code,
                     'name' => $product->name,
                     'prices' => [
                         'mrp_price' => (float) ($product->mrp_price ?: 0),
@@ -3162,6 +3216,8 @@ class ProductsController extends BaseController
         $item['id'] = $Product->id;
         $item['type'] = $Product->type;
         $item['code'] = $Product->code;
+        $item['alt_model_number'] = $Product->alt_model_number;
+        $item['choki_product_id'] = $Product->choki_product_id ?: '';
         $item['points'] = $Product->points;
         $item['Type_barcode'] = $Product->Type_barcode;
         $item['name'] = $Product->name;
@@ -3424,6 +3480,7 @@ class ProductsController extends BaseController
             'warehouses' => $warehouses,
             'warehouse_locations' => $warehouse_locations,
             'product_warehouse_locations' => $product_warehouse_locations,
+            'choki_products' => \App\Services\RefrigeratorChokiService::listChokiProducts(),
         ]);
 
     }

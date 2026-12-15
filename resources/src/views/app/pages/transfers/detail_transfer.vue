@@ -831,13 +831,16 @@ export default {
           NProgress.done();
           this.isLoading = false;
         })
-        .catch(response => {
+        .catch(error => {
           // Complete the animation of theprogress bar.
           NProgress.done();
           this.isLoading = false;
+          const msg = (error && error.response && error.response.data && error.response.data.message)
+            ? error.response.data.message
+            : this.$t("Failed_to_load_transfer_details");
           this.$swal(
             this.$t("Failed"),
-            this.$t("Failed_to_load_transfer_details"),
+            msg,
             "warning"
           );
         });
@@ -1079,6 +1082,15 @@ export default {
             });
         }
       });
+    }
+  },
+
+  watch: {
+    "$route.params.id"(newId, oldId) {
+      if (newId && newId !== oldId) {
+        this.isLoading = true;
+        this.Get_Transfer_Details();
+      }
     }
   },
 

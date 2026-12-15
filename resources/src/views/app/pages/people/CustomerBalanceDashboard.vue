@@ -1,13 +1,13 @@
 <template>
-  <div class="main-content">
+  <div :class="embedded ? '' : 'main-content'">
     <!-- Purple Header Banner matching Main Dashboard -->
     <div class="cbd-header mb-4">
       <div class="row align-items-center">
         <div class="col-lg-4 col-md-5 mb-2 mb-md-0">
-          <h2 class="mb-1 text-white font-weight-bold" style="font-size: 1.5rem;">
-            Customer Balance Dashboard
+          <h2 class="mb-1 text-white font-weight-bold" :style="embedded ? 'font-size: 1.2rem;' : 'font-size: 1.5rem;'">
+            {{ activeTab === 'entries' ? 'Customer Credit & Collection Entries' : 'Customer Balance Dashboard' }}
           </h2>
-          <p class="mb-0" style="color: rgba(255, 255, 255, 0.85); font-size: 0.9rem;">
+          <p class="mb-0" style="color: rgba(255, 255, 255, 0.85); font-size: 0.88rem;">
             Live customer receivables, daily dues &amp; salesman-wise credit tracking
           </p>
         </div>
@@ -70,8 +70,8 @@
       </div>
     </div>
 
-    <!-- Navigation Tabs: Dashboard | Entries -->
-    <div class="cbd-tabs-bar mb-3">
+    <!-- Navigation Tabs: Dashboard | Entries (hidden when embedded in Recovery Desk) -->
+    <div v-if="!embedded" class="cbd-tabs-bar mb-3">
       <button
         type="button"
         :class="['cbd-tab-btn', { active: activeTab === 'dashboard' }]"
@@ -729,6 +729,26 @@ export default {
   components: {
     DateRangePicker
   },
+  props: {
+    embedded: {
+      type: Boolean,
+      default: false
+    },
+    externalTab: {
+      type: String,
+      default: null
+    }
+  },
+  watch: {
+    externalTab: {
+      immediate: true,
+      handler(val) {
+        if (val === "dashboard" || val === "entries") {
+          this.switchTab(val);
+        }
+      }
+    }
+  },
   data() {
     const today = new Date();
     const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
@@ -1256,15 +1276,20 @@ export default {
   color: #1f2937 !important;
   border: 1px solid #e2e8f0 !important;
   border-radius: 8px;
-  min-width: 280px;
+  min-width: 340px !important;
+  max-width: 90vw !important;
+  right: 0 !important;
+  left: auto !important;
   box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
   z-index: 1050;
 }
 .cbd-warehouse-select .vs__dropdown-option {
   color: #1f2937 !important;
   font-size: 0.85rem;
-  padding: 8px 12px;
-  white-space: normal;
+  padding: 8px 12px !important;
+  white-space: normal !important;
+  word-break: break-word;
+  line-height: 1.35;
 }
 .cbd-warehouse-select .vs__dropdown-option--highlight {
   background: #6d28d9 !important;

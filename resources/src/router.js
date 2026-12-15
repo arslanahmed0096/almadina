@@ -1047,6 +1047,15 @@ const baseRoutes = [
                             )
                     },
                     {
+                        name: "supplier_payments_list",
+                        path: "supplier-payments-list",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "supplier_payments_list" */
+                                "./views/app/pages/purchases/supplier_payments_list"
+                            )
+                    },
+                    {
                         name: "purchase_discounts",
                         path: "discounts",
                         component: () =>
@@ -1672,14 +1681,11 @@ const baseRoutes = [
                     ),
                 redirect: "/app/People/Customers",
                 children: [
-                    // Customer Balance Dashboard
+                    // Customer Balance Dashboard (merged into Customer Recovery Desk)
                     {
                         name: "CustomerBalanceDashboard",
                         path: "customer-balance-dashboard",
-                        component: () =>
-                            import(
-                                /* webpackChunkName: "CustomerBalanceDashboard" */ "./views/app/pages/people/CustomerBalanceDashboard.vue"
-                            )
+                        redirect: "/app/People/customer-recovery-desk"
                     },
 
                     // Customer Recovery & Follow-Up Desk
@@ -1689,6 +1695,16 @@ const baseRoutes = [
                         component: () =>
                             import(
                                 /* webpackChunkName: "CustomerRecoveryDesk" */ "./views/app/pages/people/CustomerRecoveryDesk.vue"
+                            )
+                    },
+
+                    // Supplier Recovery & Payable Desk
+                    {
+                        name: "SupplierRecoveryDesk",
+                        path: "supplier-recovery-desk",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "SupplierRecoveryDesk" */ "./views/app/pages/people/SupplierRecoveryDesk.vue"
                             )
                     },
 
@@ -2621,6 +2637,15 @@ const baseRoutes = [
                             import(
                                 /* webpackChunkName: "product_sales_report" */
                                 "./views/app/pages/reports/product_sales_report"
+                            )
+                    },
+                    {
+                        name: "supplier_wise_sales_report",
+                        path: "supplier_wise_sales_report",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "supplier_wise_sales_report" */
+                                "./views/app/pages/reports/supplier_wise_sales_report.vue"
                             )
                     },
                     {

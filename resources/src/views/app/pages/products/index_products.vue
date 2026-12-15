@@ -4,6 +4,51 @@
     <div v-if="isLoading" class="loading_page spinner spinner-primary mr-3"></div>
 
     <div v-else>
+      <!-- Summary KPI Widgets -->
+      <div class="prod-kpi-grid mb-4">
+        <div class="prod-kpi-card">
+          <div class="prod-kpi-icon" style="background: #6d28d9;">
+            <lucide-icon name="package" />
+          </div>
+          <div class="prod-kpi-body">
+            <div class="prod-kpi-label">Total Products</div>
+            <div class="prod-kpi-value">{{ Number(totalProductsAll || totalRows || 0).toLocaleString() }}</div>
+            <div class="prod-kpi-sub" v-if="Number(totalRows || 0) !== Number(totalProductsAll || totalRows || 0)">
+              Showing <strong>{{ Number(totalRows || 0).toLocaleString() }}</strong> matching current filter
+            </div>
+            <div class="prod-kpi-sub" v-else>
+              Active catalog items
+            </div>
+          </div>
+        </div>
+
+        <router-link to="/app/products/Categories" class="prod-kpi-card prod-kpi-link">
+          <div class="prod-kpi-icon" style="background: #0f766e;">
+            <lucide-icon name="folder" />
+          </div>
+          <div class="prod-kpi-body">
+            <div class="prod-kpi-label">Total Categories</div>
+            <div class="prod-kpi-value" style="color: #0f766e;">{{ (categories ? categories.length : 0).toLocaleString() }}</div>
+            <div class="prod-kpi-sub">
+              {{ (subcategories ? subcategories.length : 0).toLocaleString() }} sub-categories
+            </div>
+          </div>
+        </router-link>
+
+        <router-link to="/app/products/Brands" class="prod-kpi-card prod-kpi-link">
+          <div class="prod-kpi-icon" style="background: #2563eb;">
+            <lucide-icon name="tag" />
+          </div>
+          <div class="prod-kpi-body">
+            <div class="prod-kpi-label">Total Brands</div>
+            <div class="prod-kpi-value" style="color: #2563eb;">{{ (brands ? brands.length : 0).toLocaleString() }}</div>
+            <div class="prod-kpi-sub">
+              Registered product brands
+            </div>
+          </div>
+        </router-link>
+      </div>
+
       <vue-good-table
         mode="remote"
         :columns="columns"
@@ -617,6 +662,7 @@ export default {
       import_products: "",
       search: "",
       totalRows: "",
+      totalProductsAll: 0,
       isLoading: true,
       limit: "10",
       Filter_brand: "",
@@ -681,8 +727,9 @@ export default {
       const columns = [
         { label: this.$t("image"), field: "image", tdClass: "text-left", thClass: "text-left" },
         { label: this.$t("type"), field: "type", tdClass: "text-left", thClass: "text-left" },
-        { label: this.$t("Name_product"), field: "name", tdClass: "text-left pre", thClass: "text-left" },
+        { label: "Model Number", field: "name", tdClass: "text-left pre", thClass: "text-left" },
         { label: this.$t("Code"), field: "code", tdClass: "text-left", thClass: "text-left" },
+        { label: "Alt Model", field: "alt_model_number", tdClass: "text-left font-weight-bold text-primary", thClass: "text-left" },
         { label: this.$t("Brand"), field: "brand", tdClass: "text-left", thClass: "text-left" },
         { label: this.$t("Categorie"), field: "category", tdClass: "text-left pre", thClass: "text-left" }
       ];
@@ -703,8 +750,9 @@ export default {
     excelColumns() {
       const columns = [
         { label: this.$t("type"), field: "type" },
-        { label: this.$t("Name_product"), field: "name" },
+        { label: "Model Number", field: "name" },
         { label: this.$t("Code"), field: "code" },
+        { label: "Alt Model", field: "alt_model_number" },
         { label: this.$t("Categorie"), field: "categories_display" }
       ];
       if (this.can("products_cost_view")) {
@@ -1174,6 +1222,9 @@ export default {
         this.brands     = response.data.brands;
         this.canViewInactiveProducts = !!response.data.can_view_inactive_products;
         this.totalRows  = response.data.totalRows;
+        this.totalProductsAll = response.data.total_products_all !== undefined
+          ? response.data.total_products_all
+          : response.data.totalRows;
         NProgress.done(); this.isLoading = false;
       })
       .catch(() => {
@@ -1942,6 +1993,72 @@ export default {
   .pricing-level-modal .modal-content,
   .pricing-level-modal .pricing-level-modal-body {
     max-height: calc(100vh - 20px);
+  }
+}
+
+.prod-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.prod-kpi-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 16px 18px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  text-decoration: none !important;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.prod-kpi-link:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+  border-color: #cbd5e1;
+}
+
+.prod-kpi-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.prod-kpi-body {
+  min-width: 0;
+}
+
+.prod-kpi-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+
+.prod-kpi-value {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: #1e293b;
+  line-height: 1.2;
+}
+
+.prod-kpi-sub {
+  font-size: 0.76rem;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+@media (max-width: 768px) {
+  .prod-kpi-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

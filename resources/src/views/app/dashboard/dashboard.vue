@@ -779,6 +779,175 @@
           </b-col>
         </b-row>
 
+        <!-- Table: Pending Sale Orders (Shipment Not Done) -->
+        <b-row v-else-if="sectionId === 'table_pending_sale_orders'" :key="sectionId" class="mb-3">
+          <b-col cols="12">
+            <div class="table-card">
+              <div class="table-card-header d-flex flex-wrap align-items-center justify-content-between" style="gap: 10px;">
+                <div class="d-flex align-items-center" style="gap: 8px;">
+                  <h4 class="table-card-title mb-0">
+                    Pending Sale Orders (Shipment Not Done)
+                  </h4>
+                  <span class="badge badge-warning" style="font-size: 0.78rem;">
+                    {{ pendingOrdersMeta.total }} pending
+                  </span>
+                </div>
+                <router-link to="/app/sales/list" class="table-card-link">
+                  {{ $t('View') }} {{ $t('All') }} <lucide-icon name="arrow-right" />
+                </router-link>
+              </div>
+
+              <div class="table-card-body">
+                <!-- Search & Filter Bar Above Table -->
+                <div class="d-flex flex-wrap align-items-center justify-content-between mb-3" style="gap: 10px;">
+                  <div class="d-flex flex-wrap align-items-center" style="gap: 8px; flex: 1 1 380px;">
+                    <b-form-select
+                      v-model="pendingOrdersSearchBy"
+                      size="sm"
+                      :options="[
+                        { value: 'all', text: 'Search: All' },
+                        { value: 'product', text: 'Product Wise' },
+                        { value: 'customer', text: 'Customer Wise (Name / Phone)' }
+                      ]"
+                      style="max-width: 220px;"
+                      @change="fetchPendingSaleOrders(1)"
+                    />
+                    <b-form-input
+                      v-model="pendingOrdersSearch"
+                      size="sm"
+                      :placeholder="pendingOrdersSearchPlaceholder"
+                      style="max-width: 320px;"
+                      @input="onPendingOrdersSearchInput"
+                    />
+                    <b-button
+                      v-if="pendingOrdersSearch"
+                      size="sm"
+                      variant="outline-secondary"
+                      @click="pendingOrdersSearch = ''; fetchPendingSaleOrders(1)"
+                    >
+                      Clear
+                    </b-button>
+                  </div>
+
+                  <div class="d-flex align-items-center" style="gap: 8px;">
+                    <span class="small text-muted">Show:</span>
+                    <b-form-select
+                      v-model="pendingOrdersPerPage"
+                      size="sm"
+                      :options="[
+                        { value: 10, text: '10' },
+                        { value: 20, text: '20' },
+                        { value: 50, text: '50' }
+                      ]"
+                      style="width: 78px;"
+                      @change="fetchPendingSaleOrders(1)"
+                    />
+                  </div>
+                </div>
+
+                <div v-if="pendingOrdersLoading" class="text-center py-4 text-muted">
+                  <div class="spinner spinner-primary mr-2"></div>
+                  Loading pending sale orders...
+                </div>
+
+                <div v-else class="table-responsive">
+                  <table class="table table-hover table-bordered table-sm mb-0 align-middle">
+                    <thead style="background: #f8f9fc; color: #1f2937;">
+                      <tr>
+                        <th>Order Ref &amp; Date</th>
+                        <th>Customer (Name &amp; Phone)</th>
+                        <th>Products</th>
+                        <th>Branch</th>
+                        <th class="text-right">Total</th>
+                        <th class="text-right">Paid / Due</th>
+                        <th>Shipment</th>
+                        <th class="text-center" style="width: 80px;">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-if="!pendingSaleOrders.length">
+                        <td colspan="8" class="text-center text-muted py-4">
+                          No unshipped sale orders found.
+                        </td>
+                      </tr>
+                      <tr v-for="ord in pendingSaleOrders" :key="ord.id">
+                        <td class="text-nowrap">
+                          <router-link :to="`/app/sales/detail/${ord.id}`" class="font-weight-bold text-primary">
+                            {{ ord.Ref }}
+                          </router-link>
+                          <div class="small text-muted">{{ ord.date }}</div>
+                        </td>
+                        <td>
+                          <div class="font-weight-bold text-dark">{{ ord.customer_name }}</div>
+                          <div class="small text-muted" v-if="ord.customer_phone">{{ ord.customer_phone }}</div>
+                        </td>
+                        <td style="max-width: 300px;">
+                          <div
+                            v-for="(p, idx) in (ord.products || []).slice(0, 3)"
+                            :key="idx"
+                            class="small"
+                            style="line-height: 1.35;"
+                          >
+                            <span class="font-weight-bold text-dark">{{ p.name }}</span>
+                            <span class="text-muted"> &times; {{ p.qty }}</span>
+                          </div>
+                          <div v-if="ord.products && ord.products.length > 3" class="small text-primary font-weight-bold">
+                            +{{ ord.products.length - 3 }} more item(s)
+                          </div>
+                        </td>
+                        <td class="small">{{ ord.warehouse_name }}</td>
+                        <td class="text-right text-nowrap font-weight-bold">
+                          {{ formatPriceWithSymbol(currentUser && currentUser.currency, ord.GrandTotal, 2) }}
+                        </td>
+                        <td class="text-right text-nowrap small">
+                          <div class="text-success">Paid: {{ formatPriceWithSymbol(currentUser && currentUser.currency, ord.paid_amount, 2) }}</div>
+                          <div :class="ord.due > 0 ? 'text-danger font-weight-bold' : 'text-muted'">
+                            Due: {{ formatPriceWithSymbol(currentUser && currentUser.currency, ord.due, 2) }}
+                          </div>
+                        </td>
+                        <td class="text-nowrap">
+                          <span class="badge badge-warning" style="font-size: 0.72rem;">
+                            {{ ord.shipping_status === 'ordered' ? 'Ordered (Unshipped)' : 'Pending Shipment' }}
+                          </span>
+                        </td>
+                        <td class="text-center text-nowrap">
+                          <router-link
+                            :to="`/app/sales/detail/${ord.id}`"
+                            class="btn btn-sm btn-outline-primary"
+                            style="font-size: 0.74rem; padding: 2px 8px;"
+                          >
+                            View
+                          </router-link>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- Centered Pagination -->
+                <div class="d-flex flex-wrap align-items-center justify-content-between mt-3" style="gap: 10px;">
+                  <div class="small text-muted">
+                    Page {{ pendingOrdersMeta.current_page }} of {{ pendingOrdersMeta.last_page }}
+                    ({{ pendingOrdersMeta.total }} unshipped order(s))
+                  </div>
+                  <div class="mx-auto">
+                    <b-pagination
+                      v-if="pendingOrdersMeta.total > pendingOrdersMeta.per_page"
+                      v-model="pendingOrdersMeta.current_page"
+                      :total-rows="pendingOrdersMeta.total"
+                      :per-page="pendingOrdersMeta.per_page"
+                      size="sm"
+                      class="mb-0"
+                      @change="p => fetchPendingSaleOrders(p)"
+                    />
+                  </div>
+                  <div style="min-width: 120px;"></div>
+                </div>
+              </div>
+            </div>
+          </b-col>
+        </b-row>
+
         <!-- Table: Recent Sales -->
         <b-row v-else-if="sectionId === 'table_recent_sales'" :key="sectionId" class="mb-3">
           <b-col cols="12">
@@ -1015,6 +1184,18 @@ export default {
       todayDueDate: moment().format("YYYY-MM-DD"),
       todayDueCustomers: [],
       todayDueSearch: "",
+      pendingSaleOrders: [],
+      pendingOrdersLoading: false,
+      pendingOrdersSearch: "",
+      pendingOrdersSearchBy: "all",
+      pendingOrdersPerPage: 10,
+      pendingOrdersSearchTimer: null,
+      pendingOrdersMeta: {
+        current_page: 1,
+        last_page: 1,
+        per_page: 10,
+        total: 0
+      },
       supplierAging: {
         as_of: moment().format("YYYY-MM-DD"),
         range_label: moment().format("YYYY-MM-DD"),
@@ -1142,6 +1323,7 @@ export default {
         "header",
         "stat_cards_1",
         "stat_cards_2",
+        "table_pending_sale_orders",
         "table_supplier_aging",
         "chart_sales_purchases",
         "daily_purchases_returns",
@@ -1154,6 +1336,16 @@ export default {
         "table_recent_sales",
         "table_today_due_customers"
       ];
+    },
+
+    pendingOrdersSearchPlaceholder() {
+      if (this.pendingOrdersSearchBy === "product") {
+        return "Search by product model, alt model, or code...";
+      }
+      if (this.pendingOrdersSearchBy === "customer") {
+        return "Search by customer name or phone number...";
+      }
+      return "Search by product, customer name, phone, or order ref...";
     },
 
     filteredSupplierAgingRows() {
@@ -1310,6 +1502,13 @@ export default {
         const stats2Index = ordered.indexOf("stat_cards_2");
         ordered.splice(stats2Index === -1 ? 0 : stats2Index + 1, 0, supplierAgingSectionId);
       }
+      const pendingOrdersSectionId = "table_pending_sale_orders";
+      if (!saved.includes(pendingOrdersSectionId)) {
+        const currentIndex = ordered.indexOf(pendingOrdersSectionId);
+        if (currentIndex !== -1) ordered.splice(currentIndex, 1);
+        const stats2Index = ordered.indexOf("stat_cards_2");
+        ordered.splice(stats2Index === -1 ? 0 : stats2Index + 1, 0, pendingOrdersSectionId);
+      }
       return ordered.length ? ordered : defaultIds;
     },
 
@@ -1416,6 +1615,43 @@ export default {
     Selected_Warehouse(value) {
       this.warehouse_id = value === null || value === undefined || value === "" ? null : Number(value);
       this.all_dashboard_data();
+      this.fetchPendingSaleOrders(1);
+    },
+
+    onPendingOrdersSearchInput() {
+      if (this.pendingOrdersSearchTimer) clearTimeout(this.pendingOrdersSearchTimer);
+      this.pendingOrdersSearchTimer = setTimeout(() => {
+        this.fetchPendingSaleOrders(1);
+      }, 300);
+    },
+
+    fetchPendingSaleOrders(page = 1) {
+      this.pendingOrdersLoading = true;
+      const params = {
+        page,
+        per_page: this.pendingOrdersPerPage,
+        search_by: this.pendingOrdersSearchBy
+      };
+      if (this.pendingOrdersSearch) {
+        params.search = this.pendingOrdersSearch;
+      }
+      if (this.warehouse_id !== null && this.warehouse_id !== "" && !isNaN(Number(this.warehouse_id))) {
+        params.warehouse_id = Number(this.warehouse_id);
+      }
+
+      axios
+        .get("dashboard/pending-sale-orders", { params })
+        .then(res => {
+          const d = res.data || {};
+          this.pendingSaleOrders = d.items || [];
+          this.pendingOrdersMeta = d.meta || this.pendingOrdersMeta;
+        })
+        .catch(() => {
+          this.pendingSaleOrders = [];
+        })
+        .finally(() => {
+          this.pendingOrdersLoading = false;
+        });
     },
 
     isSupplierExpanded(supplierId) {
@@ -1899,6 +2135,7 @@ export default {
     const range = await this.loadDefaultDateRangeSetting();
     this.defaultDateRange = range;
     await this.all_dashboard_data();
+    this.fetchPendingSaleOrders(1);
     this.GetMonth();
   }
 };

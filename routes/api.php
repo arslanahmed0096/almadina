@@ -172,6 +172,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::post('/knowledge-base/articles/{knowledge_base_article}/feedback', [KnowledgeBaseArticleController::class, 'submitFeedback']);
 
     Route::get('dashboard_data', 'DashboardController@dashboard_data');
+    Route::get('dashboard/pending-sale-orders', 'DashboardController@pendingSaleOrders');
     Route::get('targets/options', 'SupplierTargetController@options');
     Route::get('targets/dashboard', 'SupplierTargetController@dashboard');
     Route::get('targets/report', 'SupplierTargetController@report');
@@ -266,6 +267,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::get('report/product_report', 'ReportController@product_report');
     Route::get('report/sale_products_details', 'ReportController@sale_products_details');
     Route::get('report/product_sales_report', 'ReportController@product_sales_report');
+    Route::get('report/supplier-wise-sales', 'SupplierWiseSalesReportController@index');
     Route::get('report/product_purchases_report', 'ReportController@product_purchases_report');
 
     Route::get('report/users', 'ReportController@users_Report');
@@ -490,6 +492,10 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::get('customer-recovery-desk', 'CustomerRecoveryController@index');
     Route::get('customer-recovery-desk/{clientId}/history', 'CustomerRecoveryController@history');
     Route::post('customer-recovery-desk/{clientId}/followup', 'CustomerRecoveryController@storeFollowup');
+    Route::get('supplier-recovery-desk', 'SupplierRecoveryController@index');
+    Route::get('supplier-recovery-desk/entries', 'SupplierRecoveryController@entries');
+    Route::get('supplier-recovery-desk/{providerId}/history', 'SupplierRecoveryController@history');
+    Route::post('supplier-recovery-desk/{providerId}/followup', 'SupplierRecoveryController@storeFollowup');
     Route::resource('clients', 'ClientController');
     Route::post('customers/import', 'ClientController@import');
     Route::get('get_clients_without_paginate', 'ClientController@Get_Clients_Without_Paginate');
@@ -818,6 +824,7 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     Route::post('payment_purchase_send_email', 'PaymentPurchasesController@SendEmail');
     Route::post('payment_purchase_send_sms', 'PaymentPurchasesController@Send_SMS');
     Route::get('supplier-payments/outstanding', 'SupplierPaymentController@outstanding');
+    Route::get('supplier-payments/listing', 'SupplierPaymentController@listing');
     Route::get('supplier-payments', 'SupplierPaymentController@index');
     Route::post('supplier-payments', 'SupplierPaymentController@store');
     Route::delete('supplier-payments/{supplierPayment}', 'SupplierPaymentController@destroy');

@@ -3937,6 +3937,9 @@ export default {
         this.$set(this.product, "batches_loading", false);
 
         this.add_product();
+        if (response.data && response.data.auto_choki) {
+          this.addAutoChoki(response.data.auto_choki, this.product.product_id);
+        }
         this.CalculTotal();
 
         if (this.product.is_batch_tracked) {
@@ -3947,6 +3950,88 @@ export default {
           }
         }
       });
+    },
+
+    addAutoChoki(choki, parentProductId) {
+      if (!choki || !choki.id) return;
+      const chokiCost = Number(choki.choki_cost || 0);
+
+      // Roll the Choki cost price into the Refrigerator's unit price (once per parent line)
+      if (chokiCost > 0 && parentProductId) {
+        const parentLine = [...this.details]
+          .reverse()
+          .find(d => !d.is_auto_choki && Number(d.product_id) === Number(parentProductId));
+        if (parentLine && !parentLine._chokiCostIncluded) {
+          parentLine._chokiCostIncluded = chokiCost;
+          parentLine.Unit_price = parseFloat(((Number(parentLine.Unit_price) || 0) + chokiCost).toFixed(2));
+          if (parentLine.retail_unit_price !== undefined && parentLine.retail_unit_price !== null) {
+            parentLine.retail_unit_price = parseFloat(((Number(parentLine.retail_unit_price) || 0) + chokiCost).toFixed(2));
+          }
+          if (parentLine.wholesale_unit_price !== undefined && parentLine.wholesale_unit_price !== null) {
+            parentLine.wholesale_unit_price = parseFloat(((Number(parentLine.wholesale_unit_price) || 0) + chokiCost).toFixed(2));
+          }
+          this.applyPriceType(parentLine);
+        }
+      }
+
+      const existing = this.details.find(
+        d => d.is_auto_choki && Number(d.product_id) === Number(choki.id)
+      );
+      if (existing) {
+        existing.quantity = Number(existing.quantity || 0) + 1;
+        return;
+      }
+
+      const nextDetailId = this.details.length > 0
+        ? Math.max(...this.details.map(d => Number(d.detail_id) || 0)) + 1
+        : 1;
+
+      this.details.push({
+        detail_id: nextDetailId,
+        product_id: choki.id,
+        product_variant_id: null,
+        product_type: choki.product_type || 'is_single',
+        code: choki.code,
+        name: choki.name,
+        Unit_price: 0,
+        Net_price: 0,
+        Total_price: 0,
+        retail_unit_price: 0,
+        wholesale_unit_price: 0,
+        Unit_price_wholesale: 0,
+        wholesale_Net_price: 0,
+        min_price: 0,
+        regular_unit_price: 0,
+        cost_price: chokiCost,
+        price_type: 'retail',
+        fix_price: 0,
+        discount: 0,
+        DiscountNet: 0,
+        discount_Method: '2',
+        taxe: 0,
+        tax_percent: 0,
+        tax_method: '1',
+        gst_option: 'no_gst',
+        quantity: 1,
+        stock: Number(choki.stock || 0),
+        fix_stock: Number(choki.stock || 0),
+        unitSale: choki.unitSale || 'Pc',
+        sale_unit_id: choki.sale_unit_id || null,
+        is_imei: !!choki.is_imei,
+        imei_number: '',
+        is_batch_tracked: false,
+        batches: [],
+        available_batches: [],
+        batches_loading: false,
+        subtotal: 0,
+        is_auto_choki: true,
+        linked_ref_product_id: parentProductId || null,
+      });
+
+      const costText = chokiCost > 0
+        ? ` (Rs 0.00 on invoice · cost Rs ${chokiCost.toLocaleString()} added to refrigerator price)`
+        : ' (Rs 0.00 on invoice)';
+      this.makeToast("info", `Auto-added Ref Stand: ${choki.name}${costText}`, "Ref Stand (Choki)");
     },
 
     applyPriceType(prod){
