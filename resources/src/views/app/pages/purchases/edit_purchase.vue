@@ -157,6 +157,8 @@
                           <th scope="col">I.Tax Withholding Amount</th>
                           <th scope="col">Invoice Price / Unit</th>
                           <th scope="col">Grand Total</th>
+                          <th scope="col">Further Discount</th>
+                          <th scope="col">After Further Discount</th>
                           <th scope="col" class="text-center">
                             <i class="fa fa-trash"></i>
                           </th>
@@ -164,7 +166,7 @@
                       </thead>
                       <tbody>
                         <tr v-if="details.length <=0">
-                          <td colspan="14">{{$t('NodataAvailable')}}</td>
+                          <td colspan="16">{{$t('NodataAvailable')}}</td>
                         </tr>
                         <template v-for="detail in details">
                         <tr
@@ -215,15 +217,37 @@
                           <td>{{currentUser.currency}} {{formatNumber(pricingPreview(detail).mrpWithTax * detail.quantity, 2)}}</td>
                           <td>{{currentUser.currency}} {{formatNumber(detail.withholding_tax * detail.quantity, 2)}}</td>
                           <td>{{currentUser.currency}} {{formatNumber(invoicePricePerUnit(detail), 2)}}</td>
-                          <td class="font-weight-bold">{{currentUser.currency}} {{formatNumber(pricingPreview(detail).netPayable * detail.quantity, 2)}}</td>
+                          <td class="font-weight-bold">
+                            {{currentUser.currency}} {{formatNumber(lineGrossGrandTotal(detail), 2)}}
+                          </td>
+                          <td :class="(Number(detail.further_discount_total) || 0) > 0 ? 'font-weight-bold text-primary' : 'text-muted'">
+                            {{currentUser.currency}} {{formatNumber(detail.further_discount_total || 0, 2)}}
+                          </td>
+                          <td :class="(Number(detail.further_discount_total) || 0) > 0 ? 'font-weight-bold text-success' : 'text-muted'">
+                            <template v-if="(Number(detail.further_discount_total) || 0) > 0">
+                              {{currentUser.currency}} {{formatNumber(lineGrandTotal(detail), 2)}}
+                            </template>
+                            <template v-else>—</template>
+                          </td>
                           <td v-show="detail.no_unit !== 0" class="text-center">
-                            <lucide-icon class="text-25 text-success" name="pencil" v-if="currentUserPermissions && currentUserPermissions.includes('edit_product_purchase')" @click="Modal_Updat_Detail(detail)" />
-                            <lucide-icon v-if="!detail.is_gate_pass_item" class="text-25 text-danger" name="x" @click="delete_Product_Detail(detail.detail_id)" />
+                            <div class="d-inline-flex align-items-center justify-content-center" style="gap: 6px;">
+                              <lucide-icon class="text-25 text-success cursor-pointer" name="pencil" title="Edit Item" v-if="currentUserPermissions && currentUserPermissions.includes('edit_product_purchase')" @click="Modal_Updat_Detail(detail)" />
+                              <button
+                                type="button"
+                                class="btn btn-sm px-2 py-1"
+                                :class="(Number(detail.further_discount_total) || 0) > 0 ? 'btn-primary' : 'btn-outline-primary'"
+                                title="Apply Further Discount on Grand Total"
+                                @click="Modal_Further_Discount(detail)"
+                              >
+                                <lucide-icon name="percent" :size="14" />
+                              </button>
+                              <lucide-icon v-if="!detail.is_gate_pass_item" class="text-25 text-danger cursor-pointer" name="x" @click="delete_Product_Detail(detail.detail_id)" />
+                            </div>
                           </td>
                         </tr>
                         <tr v-if="detail.is_batch_tracked && detail.no_unit !== 0 && detail.del !== 1"
                             :key="'batches-'+detail.detail_id" :style="{ background: 'transparent' }">
-                          <td colspan="14" :style="{ padding: '0 8px 16px 8px', border: 'none' }">
+                          <td colspan="16" :style="{ padding: '0 8px 16px 8px', border: 'none' }">
                             <div
                               :style="{
                                 background: 'linear-gradient(135deg, #f0f9ff 0%, #eef2ff 100%)',
@@ -420,68 +444,150 @@
                           </td>
                         </tr>
                         </template>
-                        <tr v-if="details.length" class="font-weight-bold bg-light">
-                          <td class="text-right">Total Quantity</td>
-                          <td class="purchase-quantity-column">{{ formatNumber(totalQuantity, 2) }}</td>
-                          <td colspan="12"></td>
+                        <tr v-if="details.length" class="font-weight-bold" style="background: transparent;">
+                          <td class="text-left" style="white-space: nowrap;">Total Quantity</td>
+                          <td class="purchase-quantity-column text-center">{{ formatNumber(totalQuantity, 2) }}</td>
+                          <td colspan="14"></td>
                         </tr>
                       </tbody>
                     </table>
                   </div>
                 </b-col>
 
-                <div class="offset-md-9 col-md-3 mt-4">
-                  <table class="table table-striped table-sm">
-                    <tbody>
-                      <tr>
-                        <td class="bold">Total RP Price</td>
-                        <td>{{currentUser.currency}} {{formatNumber(purchaseSummary.totalRpPrice, 2)}}</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Total Trade Discount</td>
-                        <td>-{{currentUser.currency}} {{formatNumber(purchaseSummary.totalTradeDiscount, 2)}}</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Net Value Without Tax</td>
-                        <td>{{currentUser.currency}} {{formatNumber(purchaseSummary.netValueWithoutTax, 2)}}</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Total GST Tax</td>
-                        <td>+{{currentUser.currency}} {{formatNumber(purchaseSummary.totalGst, 2)}} ({{formatNumber(purchase.tax_rate, 2)}} %)</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Total Value With Tax</td>
-                        <td>{{currentUser.currency}} {{formatNumber(purchaseSummary.totalValueWithTax, 2)}}</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Total WHT Tax</td>
-                        <td>+{{currentUser.currency}} {{formatNumber(purchaseSummary.totalWht, 2)}} ({{formatNumber(withholding_tax_rate, 2)}} %)</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Invoice Total</td>
-                        <td>{{currentUser.currency}} {{formatNumber(purchaseSummary.invoiceTotal, 2)}}</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">Order Discount</td>
-                        <td>-{{currentUser.currency}} {{formatNumber(purchase.discount, 2)}}</td>
-                      </tr>
-                      <tr>
-                        <td class="bold">{{$t('Shipping')}}</td>
-                        <td>{{currentUser.currency}} {{purchase.shipping.toFixed(2)}}</td>
-                      </tr>
-                      <tr>
-                        <td>
-                          <span class="font-weight-bold">Grand Total</span>
-                        </td>
-                        <td>
-                          <span
-                            class="font-weight-bold"
-                          >{{currentUser.currency}} {{GrandTotal.toFixed(2)}}</span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <b-col md="12" class="mt-4 mb-3">
+                  <b-row>
+                    <!-- Section 1: Purchase Summary -->
+                    <b-col lg="4" md="4" sm="12" class="mb-3 mb-md-0">
+                      <div class="p-3 rounded border h-100" style="border-color: #e2e8f0 !important; background: #ffffff;">
+                        <h6 class="font-weight-bold mb-3 pb-2 border-bottom" style="color: #1e293b;">
+                          Purchase Summary
+                        </h6>
+                        <table class="table table-striped table-sm mb-0">
+                          <tbody>
+                            <tr>
+                              <td class="bold">Total RP Price</td>
+                              <td class="text-right">{{currentUser.currency}} {{formatNumber(purchaseSummary.totalRpPrice, 2)}}</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Total Trade Discount</td>
+                              <td class="text-right">-{{currentUser.currency}} {{formatNumber(purchaseSummary.totalTradeDiscount, 2)}}</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Net Value Without Tax</td>
+                              <td class="text-right">{{currentUser.currency}} {{formatNumber(purchaseSummary.netValueWithoutTax, 2)}}</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Total GST Tax</td>
+                              <td class="text-right">+{{currentUser.currency}} {{formatNumber(purchaseSummary.totalGst, 2)}} ({{formatNumber(purchase.tax_rate, 2)}}%)</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Total Value With Tax</td>
+                              <td class="text-right">{{currentUser.currency}} {{formatNumber(purchaseSummary.totalValueWithTax, 2)}}</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Total WHT Tax</td>
+                              <td class="text-right">+{{currentUser.currency}} {{formatNumber(purchaseSummary.totalWht, 2)}} ({{formatNumber(withholding_tax_rate, 2)}}%)</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Invoice Total</td>
+                              <td class="text-right">{{currentUser.currency}} {{formatNumber(purchaseSummary.invoiceTotal, 2)}}</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">Order Discount</td>
+                              <td class="text-right">-{{currentUser.currency}} {{formatNumber(purchase.discount, 2)}}</td>
+                            </tr>
+                            <tr>
+                              <td class="bold">{{$t('Shipping')}}</td>
+                              <td class="text-right">{{currentUser.currency}} {{purchase.shipping.toFixed(2)}}</td>
+                            </tr>
+                            <tr>
+                              <td><span class="font-weight-bold">Grand Total</span></td>
+                              <td class="text-right"><span class="font-weight-bold">{{currentUser.currency}} {{GrandTotal.toFixed(2)}}</span></td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </b-col>
+
+                    <!-- Section 2: On-Invoice Discounts -->
+                    <b-col lg="4" md="4" sm="12" class="mb-3 mb-md-0">
+                      <div class="p-3 rounded border h-100 d-flex flex-column" style="border-color: #e2e8f0 !important; background: #ffffff;">
+                        <h6 class="font-weight-bold mb-3 pb-2 border-bottom" style="color: #1e293b;">
+                          On-Invoice Discounts
+                        </h6>
+                        <div class="flex-grow-1">
+                          <div v-if="!onInvoiceDiscountBreakdown.length" class="text-muted small py-3 text-center">
+                            No on-invoice discounts applied.
+                          </div>
+                          <table v-else class="table table-striped table-sm mb-0">
+                            <tbody>
+                              <tr v-for="(item, idx) in onInvoiceDiscountBreakdown" :key="'oi-sum-' + idx">
+                                <td class="bold">{{ item.name }}</td>
+                                <td class="text-right font-weight-bold">{{currentUser.currency}} {{formatNumber(item.amount, 2)}}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <table class="table table-sm mb-0 mt-2 border-top">
+                          <tbody>
+                            <tr>
+                              <td class="font-weight-bold" style="color: #1e293b;">Total On-Invoice Discount</td>
+                              <td class="text-right font-weight-bold text-primary">
+                                {{currentUser.currency}} {{formatNumber(purchaseSummary.totalTradeDiscount, 2)}}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </b-col>
+
+                    <!-- Section 3: Further Discounts (Receivable) -->
+                    <b-col lg="4" md="4" sm="12">
+                      <div class="p-3 rounded border h-100 d-flex flex-column" style="border-color: #e2e8f0 !important; background: #ffffff;">
+                        <h6 class="font-weight-bold mb-3 pb-2 border-bottom" style="color: #1e293b;">
+                          Further Discounts (Receivable)
+                        </h6>
+                        <div class="flex-grow-1">
+                          <div v-if="!furtherDiscountBreakdown.length" class="text-muted small py-3 text-center">
+                            No further discounts applied.
+                          </div>
+                          <table v-else class="table table-striped table-sm mb-0">
+                            <tbody>
+                              <tr v-for="(item, idx) in furtherDiscountBreakdown" :key="'fd-sum-' + idx">
+                                <td>
+                                  <span class="bold">{{ item.name }}</span>
+                                  <small v-if="item.conditionLabel" class="d-block text-muted">{{ item.conditionLabel }}</small>
+                                </td>
+                                <td class="text-right font-weight-bold text-primary align-middle">
+                                  {{currentUser.currency}} {{formatNumber(item.amount, 2)}}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <table class="table table-sm mb-0 mt-2 border-top">
+                          <tbody>
+                            <tr>
+                              <td class="font-weight-bold text-primary">Total Further Discount</td>
+                              <td class="text-right font-weight-bold text-primary">
+                                {{currentUser.currency}} {{formatNumber(purchaseSummary.totalFurtherDiscount, 2)}}
+                              </td>
+                            </tr>
+                            <tr>
+                              <td class="font-weight-bold text-success">After Further Discount</td>
+                              <td class="text-right font-weight-bold" :class="purchaseSummary.totalFurtherDiscount > 0 ? 'text-success' : 'text-muted'">
+                                <template v-if="purchaseSummary.totalFurtherDiscount > 0">
+                                  {{currentUser.currency}} {{formatNumber(Math.max(0, GrandTotal - purchaseSummary.totalFurtherDiscount), 2)}}
+                                </template>
+                                <template v-else>—</template>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </b-col>
+                  </b-row>
+                </b-col>
 
                 <b-col md="12">
                   <b-form-group :label="$t('Note')">
@@ -539,7 +645,59 @@
               </validation-provider>
             </b-col>
 
-            <b-col lg="6" md="6" sm="12">
+            <!-- Supplier On-Invoice Discounts -->
+            <b-col v-if="detail.on_invoice_discounts && detail.on_invoice_discounts.length" lg="12" md="12" sm="12" class="mb-3">
+              <div class="p-3 rounded border" style="background: transparent; border-color: #e2e8f0 !important;">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                  <span class="font-weight-bold" style="color: #1e293b;">On-Invoice Discounts (Supplier)</span>
+                  <span class="font-weight-bold small" style="color: #334155;">Total: {{ currentUser.currency }} {{ formatNumber(pricingPreview(detail).tradeDiscount, 2) }}</span>
+                </div>
+                <div class="table-responsive">
+                  <table class="table table-sm table-bordered bg-white mb-0">
+                    <thead class="thead-light">
+                      <tr>
+                        <th style="width: 34%;">Discount Name</th>
+                        <th style="width: 24%;">Type</th>
+                        <th style="width: 26%;">Value</th>
+                        <th style="width: 16%;" class="text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(disc, idx) in detail.on_invoice_discounts" :key="'oi-disc-' + disc.purchase_discount_id + '-' + idx">
+                        <td class="align-middle font-weight-bold text-dark">{{ disc.name }}</td>
+                        <td class="align-middle">
+                          <b-form-select
+                            v-model="disc.type"
+                            size="sm"
+                            :options="[
+                              { value: 'fixed', text: 'Fixed' },
+                              { value: 'percentage', text: 'Percentage' }
+                            ]"
+                          />
+                        </td>
+                        <td class="align-middle">
+                          <b-input-group size="sm" :prepend="disc.type === 'fixed' ? currentUser.currency : null" :append="disc.type === 'percentage' ? '%' : null">
+                            <b-form-input
+                              type="number"
+                              min="0"
+                              :max="disc.type === 'percentage' ? 100 : null"
+                              step="0.01"
+                              v-model.number="disc.value"
+                              placeholder="0"
+                            />
+                          </b-input-group>
+                        </td>
+                        <td class="align-middle text-right font-weight-bold">
+                          {{ currentUser.currency }} {{ formatNumber(computeOnInvoiceDiscountAmount(disc, detail.Unit_cost), 2) }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </b-col>
+
+            <b-col v-if="!detail.on_invoice_discounts || !detail.on_invoice_discounts.length" lg="6" md="6" sm="12">
               <validation-provider name="Discount Method" :rules="{ required: true}">
                 <b-form-group slot-scope="{ valid, errors }" label="Discount Type *">
                   <v-select
@@ -555,7 +713,7 @@
               </validation-provider>
             </b-col>
 
-            <b-col v-if="detail.discount_Method == '1'" lg="6" md="6" sm="12">
+            <b-col v-if="(!detail.on_invoice_discounts || !detail.on_invoice_discounts.length) && detail.discount_Method == '1'" lg="6" md="6" sm="12">
               <validation-provider name="Discount Percentage" :rules="{ required: true, min_value: 0, max_value: 100 }" v-slot="validationContext">
                 <b-form-group label="Discount Percentage *">
                   <b-input-group append="%" class="discount-percentage-input">
@@ -566,7 +724,7 @@
             </b-col>
 
             <b-col lg="6" md="6" sm="12">
-              <validation-provider v-if="detail.discount_Method == '2'" name="Trade Discount" :rules="{ required: true, min_value: 0 }" v-slot="validationContext">
+              <validation-provider v-if="(!detail.on_invoice_discounts || !detail.on_invoice_discounts.length) && detail.discount_Method == '2'" name="Trade Discount" :rules="{ required: true, min_value: 0 }" v-slot="validationContext">
                 <b-form-group label="Trade Discount *">
                   <b-input-group :prepend="currentUser.currency">
                     <b-form-input type="number" min="0" step="0.01" v-model.number="detail.discount" :state="getValidationState(validationContext)" />
@@ -623,14 +781,241 @@
         </b-form>
       </b-modal>
     </validation-observer>
+
+    <!-- Further Discount Modal (Applied on Line Grand Total) -->
+    <b-modal
+      id="form_Further_Discount"
+      dialog-class="purchase-detail-dialog"
+      :title="'Further Discounts — ' + (furtherDetail.name || '')"
+      hide-footer
+      size="xl"
+    >
+      <b-row>
+        <b-col lg="4" md="4" sm="12">
+          <b-form-group label="Grand Total (Payable to Company)">
+            <b-input-group :prepend="currentUser.currency">
+              <b-form-input :value="formatNumber(furtherDetail.gross_grand_total, 2)" readonly />
+            </b-input-group>
+          </b-form-group>
+        </b-col>
+        <b-col lg="4" md="4" sm="12">
+          <b-form-group label="Pending Further Discount (Receivable)">
+            <b-input-group :prepend="currentUser.currency">
+              <b-form-input :value="formatNumber(furtherModalTotalDiscount, 2)" readonly class="font-weight-bold text-primary" />
+            </b-input-group>
+          </b-form-group>
+        </b-col>
+        <b-col lg="4" md="4" sm="12">
+          <b-form-group label="After Further Discount">
+            <b-input-group :prepend="currentUser.currency">
+              <b-form-input
+                :value="furtherModalTotalDiscount > 0 ? formatNumber(furtherModalNetGrandTotal, 2) : ''"
+                placeholder="—"
+                readonly
+                :class="furtherModalTotalDiscount > 0 ? 'font-weight-bold text-success' : 'text-muted'"
+              />
+            </b-input-group>
+          </b-form-group>
+        </b-col>
+
+        <b-col lg="12" md="12" sm="12" class="mb-3">
+          <div v-if="!furtherDetail.further_discounts || !furtherDetail.further_discounts.length" class="text-center text-muted py-4 border rounded">
+            No Further Discounts are configured for this supplier. Add them under <strong>Edit Supplier → Further Discounts</strong>.
+          </div>
+
+          <div v-else class="further-discount-list">
+            <div
+              v-for="(disc, idx) in furtherDetail.further_discounts"
+              :key="'fd-disc-' + disc.purchase_discount_id + '-' + idx"
+              class="p-3 mb-2 rounded border"
+              :style="{
+                background: computeFurtherDiscountAmount(disc, furtherDetail.gross_grand_total) > 0 ? '#fafaff' : '#ffffff',
+                borderColor: computeFurtherDiscountAmount(disc, furtherDetail.gross_grand_total) > 0 ? '#c7d2fe' : '#e2e8f0'
+              }"
+            >
+              <!-- Card Header -->
+              <div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
+                <div class="d-flex align-items-center flex-wrap" style="gap: 8px;">
+                  <span class="font-weight-bold" style="color: #1e293b; font-size: 0.95rem;">{{ disc.name }}</span>
+                  <button
+                    type="button"
+                    class="btn btn-link btn-sm p-0 text-muted"
+                    style="font-size: 0.78rem; text-decoration: underline;"
+                    @click="toggleFurtherConditionType(disc)"
+                  >
+                    {{ disc.condition_type === 'days' ? 'Switch to Qty & Dates' : 'Switch to Early Payment Days' }}
+                  </button>
+                </div>
+                <span
+                  class="font-weight-bold"
+                  :class="computeFurtherDiscountAmount(disc, furtherDetail.gross_grand_total) > 0 ? 'text-primary' : 'text-muted'"
+                  style="font-size: 0.95rem;"
+                >
+                  {{ currentUser.currency }} {{ formatNumber(computeFurtherDiscountAmount(disc, furtherDetail.gross_grand_total), 2) }}
+                </span>
+              </div>
+
+              <!-- Card Fields -->
+              <b-row class="align-items-end">
+                <b-col lg="2" md="3" sm="6">
+                  <b-form-group label="Type" label-size="sm" class="mb-2 mb-md-0">
+                    <b-form-select
+                      v-model="disc.type"
+                      size="sm"
+                      :options="[
+                        { value: 'fixed', text: 'Fixed' },
+                        { value: 'percentage', text: 'Percentage' }
+                      ]"
+                    />
+                  </b-form-group>
+                </b-col>
+
+                <b-col lg="3" md="3" sm="6">
+                  <b-form-group label="Discount Value" label-size="sm" class="mb-2 mb-md-0">
+                    <b-input-group size="sm" :prepend="disc.type === 'fixed' ? currentUser.currency : null" :append="disc.type === 'percentage' ? '%' : null">
+                      <b-form-input
+                        type="number"
+                        min="0"
+                        :max="disc.type === 'percentage' ? 100 : null"
+                        step="0.01"
+                        v-model.number="disc.value"
+                        placeholder="0"
+                      />
+                    </b-input-group>
+                  </b-form-group>
+                </b-col>
+
+                <!-- Qty & Date Range Fields -->
+                <template v-if="disc.condition_type === 'qty'">
+                  <b-col lg="2" md="3" sm="6">
+                    <b-form-group label="Target Qty" label-size="sm" class="mb-2 mb-md-0">
+                      <b-form-input
+                        type="number"
+                        min="0"
+                        step="1"
+                        size="sm"
+                        v-model.number="disc.condition_value"
+                        placeholder="e.g. 1000"
+                      />
+                    </b-form-group>
+                  </b-col>
+
+                  <b-col lg="5" md="3" sm="6">
+                    <b-form-group label="Valid Period (From – To)" label-size="sm" class="mb-0">
+                      <div class="d-flex align-items-center further-discount-date-picker" style="gap: 6px;">
+                        <date-range-picker
+                          v-model="disc.date_range"
+                          :locale-data="furtherDateLocale"
+                          :ranges="furtherDateRanges"
+                          :autoApply="true"
+                          :showDropdowns="true"
+                          opens="left"
+                          drops="down"
+                          class="flex-grow-1"
+                          @update="onFurtherDateRangeUpdate(disc, $event)"
+                        >
+                          <template v-slot:input>
+                            <button type="button" class="btn btn-sm btn-outline-secondary w-100 d-flex align-items-center justify-content-between further-discount-date-btn">
+                              <span class="d-flex align-items-center" style="gap: 6px;">
+                                <lucide-icon name="calendar-days" :size="14" />
+                                <span v-if="disc.date_from && disc.date_to">{{ disc.date_from }} — {{ disc.date_to }}</span>
+                                <span v-else class="text-muted">Select date range</span>
+                              </span>
+                            </button>
+                          </template>
+                        </date-range-picker>
+                        <b-button
+                          v-if="disc.date_from || disc.date_to"
+                          size="sm"
+                          variant="outline-secondary"
+                          type="button"
+                          title="Clear dates"
+                          @click="clearFurtherDateRange(disc)"
+                        >
+                          <lucide-icon name="x" :size="13" />
+                        </b-button>
+                      </div>
+                    </b-form-group>
+                  </b-col>
+                </template>
+
+                <!-- Early Payment Days Fields -->
+                <template v-else>
+                  <b-col lg="2" md="2" sm="4">
+                    <b-form-group label="Invoice Due" label-size="sm" class="mb-2 mb-md-0">
+                      <b-form-input
+                        size="sm"
+                        :value="(Number(purchase.payment_due_days) || 0) + ' days'"
+                        readonly
+                      />
+                    </b-form-group>
+                  </b-col>
+
+                  <b-col lg="2" md="2" sm="4">
+                    <b-form-group label="Early By (Days)" label-size="sm" class="mb-2 mb-md-0">
+                      <b-form-input
+                        type="number"
+                        min="0"
+                        :max="Number(purchase.payment_due_days) || null"
+                        step="1"
+                        size="sm"
+                        v-model.number="disc.condition_value"
+                        placeholder="e.g. 5"
+                      />
+                    </b-form-group>
+                  </b-col>
+
+                  <b-col lg="3" md="2" sm="4">
+                    <b-form-group label="Pay By Date" label-size="sm" class="mb-0">
+                      <b-form-input
+                        size="sm"
+                        :value="Number(disc.condition_value) > 0
+                          ? earlyPaymentTargetDate(disc.condition_value) + ' (' + Math.max(0, (Number(purchase.payment_due_days) || 0) - Number(disc.condition_value)) + 'd)'
+                          : paymentDueDatePreview"
+                        readonly
+                        :class="Number(disc.condition_value) > 0 ? 'font-weight-bold text-primary' : 'text-muted'"
+                      />
+                    </b-form-group>
+                  </b-col>
+                </template>
+              </b-row>
+            </div>
+            <small class="text-muted d-block mt-1">
+              Note: Further discounts are saved on the purchase ledger as pending supplier receivables without changing the invoice Grand Total.
+            </small>
+          </div>
+        </b-col>
+
+        <b-col md="12">
+          <div class="d-flex justify-content-start" style="gap: 8px;">
+            <b-button
+              variant="primary"
+              type="button"
+              :disabled="!furtherDetail.further_discounts || !furtherDetail.further_discounts.length"
+              @click="Save_Further_Discount"
+            >
+              {{$t('submit')}}
+            </b-button>
+            <b-button variant="outline-secondary" type="button" @click="$bvModal.hide('form_Further_Discount')">
+              {{$t('Cancel')}}
+            </b-button>
+          </div>
+        </b-col>
+      </b-row>
+    </b-modal>
   </div>
 </template>
 
 <script>
 import { mapActions, mapGetters } from "vuex";
 import NProgress from "nprogress";
+import DateRangePicker from "vue2-daterange-picker";
+import "vue2-daterange-picker/dist/vue2-daterange-picker.css";
 
 export default {
+  components: {
+    "date-range-picker": DateRangePicker
+  },
   metaInfo: {
     title: "Edit Purchase"
   },
@@ -645,6 +1030,7 @@ export default {
       linked_gate_passes: [],
       search_input:'',
       product_filter:[],
+      productsLoading: false,
       isLoading: true,
       SubmitProcessing:false,
       Submit_Processing_detail:false,
@@ -677,6 +1063,22 @@ export default {
       products: [],
       details: [],
       detail: {},
+      furtherDetail: {
+        detail_id: null,
+        name: "",
+        gross_grand_total: 0,
+        further_discounts: []
+      },
+      furtherDateLocale: {
+        Label: "Apply",
+        cancelLabel: "Cancel",
+        weekLabel: "W",
+        customRangeLabel: "Custom Range",
+        daysOfWeek: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+        monthNames: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+        firstDay: 1,
+        format: "yyyy-mm-dd"
+      },
       purchases: [],
        purchase: {
          id: "",
@@ -747,13 +1149,15 @@ export default {
         totals.netValueWithoutTax += (Number(detail.Net_cost) || 0) * quantity;
         totals.totalGst += (Number(detail.taxe) || 0) * quantity;
         totals.totalWht += (Number(detail.withholding_tax) || 0) * quantity;
+        totals.totalFurtherDiscount += Math.max(Number(detail.further_discount_total) || 0, 0);
         return totals;
       }, {
         totalRpPrice: 0,
         totalTradeDiscount: 0,
         netValueWithoutTax: 0,
         totalGst: 0,
-        totalWht: 0
+        totalWht: 0,
+        totalFurtherDiscount: 0
       });
       summary.totalValueWithTax = summary.netValueWithoutTax + summary.totalGst;
       summary.invoiceTotal = summary.totalValueWithTax + summary.totalWht;
@@ -772,6 +1176,106 @@ export default {
     },
     selectedSupplier() {
       return this.suppliers.find(supplier => Number(supplier.id) === Number(this.purchase.supplier_id)) || null;
+    },
+    selectedSupplierOnInvoiceDiscounts() {
+      if (!this.selectedSupplier || !Array.isArray(this.selectedSupplier.on_invoice_discounts)) {
+        return [];
+      }
+      return this.selectedSupplier.on_invoice_discounts;
+    },
+    selectedSupplierFurtherDiscounts() {
+      if (!this.selectedSupplier || !Array.isArray(this.selectedSupplier.further_discounts)) {
+        return [];
+      }
+      return this.selectedSupplier.further_discounts;
+    },
+    furtherModalTotalDiscount() {
+      const gross = Math.max(Number(this.furtherDetail.gross_grand_total) || 0, 0);
+      const list = Array.isArray(this.furtherDetail.further_discounts) ? this.furtherDetail.further_discounts : [];
+      const sum = list.reduce((total, item) => total + this.computeFurtherDiscountAmount(item, gross), 0);
+      return Math.min(sum, gross);
+    },
+    furtherModalNetGrandTotal() {
+      const gross = Math.max(Number(this.furtherDetail.gross_grand_total) || 0, 0);
+      return Math.max(0, gross - this.furtherModalTotalDiscount);
+    },
+    furtherDateRanges() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = now.getMonth();
+      const qStart = Math.floor(m / 3) * 3;
+      return {
+        "This Year": [new Date(y, 0, 1), new Date(y, 11, 31)],
+        "Next 12 Months": [new Date(y, m, now.getDate()), new Date(y + 1, m, now.getDate())],
+        "This Quarter": [new Date(y, qStart, 1), new Date(y, qStart + 3, 0)],
+        "This Month": [new Date(y, m, 1), new Date(y, m + 1, 0)]
+      };
+    },
+    onInvoiceDiscountBreakdown() {
+      const map = {};
+      (this.details || []).forEach(detail => {
+        if (!detail || detail.del === 1) return;
+        const qty = Math.max(Number(detail.quantity) || 0, 0);
+        const rbPrice = Math.max(Number(detail.company_rb_price !== undefined ? detail.company_rb_price : detail.Unit_cost) || 0, 0);
+        const list = Array.isArray(detail.on_invoice_discounts) ? detail.on_invoice_discounts : [];
+        if (list.length > 0) {
+          list.forEach(item => {
+            const perUnit = this.computeOnInvoiceDiscountAmount(item, rbPrice);
+            const total = perUnit * qty;
+            if (total <= 0) return;
+            const key = String(item.name || "On-Invoice Discount");
+            if (!map[key]) map[key] = { name: key, amount: 0 };
+            map[key].amount += total;
+          });
+        } else if ((Number(detail.DiscountNet) || 0) * qty > 0) {
+          const key = "Trade Discount";
+          if (!map[key]) map[key] = { name: key, amount: 0 };
+          map[key].amount += (Number(detail.DiscountNet) || 0) * qty;
+        }
+      });
+      return Object.values(map);
+    },
+    furtherDiscountBreakdown() {
+      const map = {};
+      (this.details || []).forEach(detail => {
+        if (!detail || detail.del === 1) return;
+        const gross = this.lineGrossGrandTotal(detail);
+        const list = Array.isArray(detail.further_discounts) ? detail.further_discounts : [];
+        list.forEach(item => {
+          const amt = this.computeFurtherDiscountAmount(item, gross);
+          if (amt <= 0) return;
+          const parts = [];
+          const hasCondVal = item.condition_value !== null && item.condition_value !== undefined && item.condition_value !== "" && Number(item.condition_value) > 0;
+          if (item.condition_type === "days") {
+            const dueDays = Number(item.due_days || this.purchase.payment_due_days || 0);
+            if (hasCondVal) {
+              parts.push(`Early ${item.condition_value}d (Due ${dueDays}d)`);
+            } else if (dueDays > 0) {
+              parts.push(`Due ${dueDays}d`);
+            }
+          } else {
+            if (hasCondVal) parts.push(`${item.condition_value} Qty`);
+            if (item.date_from && item.date_to) {
+              parts.push(`${item.date_from} to ${item.date_to}`);
+            } else if (item.date_from) {
+              parts.push(`From ${item.date_from}`);
+            } else if (item.date_to) {
+              parts.push(`Until ${item.date_to}`);
+            }
+          }
+          const condLabel = parts.join(" · ");
+          const key = `${item.name || "Further Discount"}|${condLabel}`;
+          if (!map[key]) {
+            map[key] = {
+              name: String(item.name || "Further Discount"),
+              conditionLabel: condLabel,
+              amount: 0
+            };
+          }
+          map[key].amount += amt;
+        });
+      });
+      return Object.values(map);
     },
     selectedSupplierTermsText() {
       if (!this.selectedSupplier) return '';
@@ -943,6 +1447,7 @@ export default {
         tax_method: detail.tax_method,
         discount_Method: detail.discount_Method,
         discount: detail.discount,
+        on_invoice_discounts: this.buildDetailOnInvoiceDiscounts(detail.on_invoice_discounts),
         quantity: detail.quantity,
         tax_percent: detail.tax_percent,
         is_imei: detail.is_imei,
@@ -969,8 +1474,23 @@ export default {
           this.details[i].mrp_price = this.detail.mrp_price;
           this.details[i].quantity = this.detail.quantity;
           this.details[i].tax_method = this.detail.tax_method;
-          this.details[i].discount_Method = this.detail.discount_Method;
-          this.details[i].discount = this.detail.discount;
+          const onInvoiceList = Array.isArray(this.detail.on_invoice_discounts)
+            ? this.detail.on_invoice_discounts.map(item => ({
+                purchase_discount_id: Number(item.purchase_discount_id),
+                name: item.name,
+                type: item.type === "percentage" ? "percentage" : "fixed",
+                value: Math.max(Number(item.value) || 0, 0),
+                amount: Number(this.computeOnInvoiceDiscountAmount(item, this.details[i].Unit_cost).toFixed(4))
+              }))
+            : [];
+          this.$set(this.details[i], "on_invoice_discounts", onInvoiceList);
+          if (onInvoiceList.length > 0) {
+            this.details[i].discount_Method = "2";
+            this.details[i].discount = Number(this.computeTotalOnInvoiceDiscounts(this.details[i], this.details[i].Unit_cost).toFixed(2));
+          } else {
+            this.details[i].discount_Method = this.detail.discount_Method;
+            this.details[i].discount = this.detail.discount;
+          }
           this.details[i].imei_number = this.detail.imei_number;
 
           this.recalculatePurchaseDetail(this.details[i]);
@@ -995,34 +1515,31 @@ export default {
             this.timer = null;
       }
 
-      if (this.search_input.length < 2) {
-
+      const query = String(this.search_input || '').trim();
+      if (query.length < 2) {
         return this.product_filter= [];
       }
       if (this.purchase.warehouse_id != "" &&  this.purchase.warehouse_id != null) {
+        if (this.productsLoading) return;
         this.timer = setTimeout(() => {
-          const product_filter = this.products.filter(product => product.code === this.search_input || product.barcode.includes(this.search_input));
-            if(product_filter.length === 1){
-                this.SearchProduct(product_filter[0])
-            }else{
-                this.product_filter=  this.products.filter(product => {
-                  return (
-                    product.name.toLowerCase().includes(this.search_input.toLowerCase()) ||
-                    product.code.toLowerCase().includes(this.search_input.toLowerCase()) ||
-                    product.barcode.toLowerCase().includes(this.search_input.toLowerCase())
-                    );
-                });
-
-                // Check if product_filter is empty and show alert
-                if (this.product_filter.length <= 0) {
-                  this.makeToast(
-                    "warning",
-                    "Product Not Found",
-                    "Warning"
-                  );
-                }
-            }
-        }, 800);
+          const q = query.toLowerCase();
+          const exactMatches = this.products.filter(product => {
+            const code = String(product.code || '');
+            const barcode = String(product.barcode || '');
+            return code === query || (barcode && barcode === query);
+          });
+          if (exactMatches.length === 1) {
+            this.SearchProduct(exactMatches[0]);
+          } else {
+            this.product_filter = this.products.filter(product => {
+              const name = String(product.name || '').toLowerCase();
+              const code = String(product.code || '').toLowerCase();
+              const barcode = String(product.barcode || '').toLowerCase();
+              const altModel = String(product.alt_model_number || '').toLowerCase();
+              return name.includes(q) || code.includes(q) || barcode.includes(q) || altModel.includes(q);
+            });
+          }
+        }, 300);
       } else {
         this.makeToast(
           "warning",
@@ -1030,8 +1547,6 @@ export default {
           this.$t("Warning")
         );
       }
-
-
     },
 
     //------  get Result Value Search Products
@@ -1071,18 +1586,23 @@ export default {
      //------------------------------------ Get Products By Warehouse -------------------------\\
 
     Get_Products_By_Warehouse(id) {
+      if (!id) return;
+      this.productsLoading = true;
       // Start the progress bar.
-        NProgress.start();
-        NProgress.set(0.1);
+      NProgress.start();
+      NProgress.set(0.1);
       axios
         .get("get_Products_by_warehouse/" + id + "?stock=" + 0 + "&product_service=" + 0)
-         .then(response => {
-            this.products = response.data;
-             NProgress.done();
-
-            })
-          .catch(error => {
-          });
+        .then(response => {
+          this.products = Array.isArray(response.data) ? response.data : [];
+          this.productsLoading = false;
+          NProgress.done();
+          if (String(this.search_input || '').trim().length >= 2) this.search();
+        })
+        .catch(() => {
+          this.productsLoading = false;
+          NProgress.done();
+        });
     },
 
     //----------------------------------------- Add Product -------------------------\\
@@ -1283,11 +1803,242 @@ export default {
       this.detail.discount = 0;
     },
 
+    Modal_Further_Discount(detail) {
+      const grossGrandTotal = this.lineGrossGrandTotal(detail);
+      this.furtherDetail = {
+        detail_id: detail.detail_id,
+        name: detail.name,
+        gross_grand_total: grossGrandTotal,
+        further_discounts: this.buildDetailFurtherDiscounts(detail.further_discounts)
+      };
+      this.$bvModal.show("form_Further_Discount");
+    },
+
+    Save_Further_Discount() {
+      for (var i = 0; i < this.details.length; i++) {
+        if (this.details[i].detail_id === this.furtherDetail.detail_id) {
+          const gross = this.lineGrossGrandTotal(this.details[i]);
+          const list = (this.furtherDetail.further_discounts || []).map(item => ({
+            purchase_discount_id: Number(item.purchase_discount_id),
+            name: item.name,
+            condition_type: item.condition_type === "days" ? "days" : "qty",
+            condition_value: item.condition_value !== "" && item.condition_value !== null && item.condition_value !== undefined
+              ? Math.max(Number(item.condition_value) || 0, 0)
+              : null,
+            date_from: item.condition_type === "qty" && item.date_from ? String(item.date_from) : null,
+            date_to: item.condition_type === "qty" && item.date_to ? String(item.date_to) : null,
+            due_days: item.condition_type === "days" ? (Number(this.purchase.payment_due_days) || null) : null,
+            type: item.type === "percentage" ? "percentage" : "fixed",
+            value: Math.max(Number(item.value) || 0, 0),
+            amount: Number(this.computeFurtherDiscountAmount(item, gross).toFixed(4))
+          }));
+          const total = Math.min(
+            list.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+            gross
+          );
+          this.$set(this.details[i], "further_discounts", list);
+          this.$set(this.details[i], "further_discount_total", Number(total.toFixed(2)));
+          this.recalculatePurchaseDetail(this.details[i]);
+          this.$forceUpdate();
+          break;
+        }
+      }
+      this.Calcul_Total();
+      this.$bvModal.hide("form_Further_Discount");
+    },
+
+    buildDetailFurtherDiscounts(existingList) {
+      const supplierDiscounts = this.selectedSupplierFurtherDiscounts || [];
+      const existingMap = {};
+      (existingList || []).forEach(item => {
+        const id = Number(item.purchase_discount_id || item.id || 0);
+        if (id > 0) existingMap[id] = item;
+      });
+      const purchaseYear = String(this.purchase.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+      return supplierDiscounts.map(d => {
+        const prev = existingMap[Number(d.id)];
+        const nameLower = String(d.name || "").toLowerCase();
+        const defaultConditionType =
+          nameLower.includes("early") || nameLower.includes("payment") || nameLower.includes("collection") || nameLower.includes("day")
+            ? "days"
+            : "qty";
+        const isAnnual = nameLower.includes("annual") || nameLower.includes("year");
+        const dateFrom = prev && prev.date_from ? String(prev.date_from) : (isAnnual ? `${purchaseYear}-01-01` : "");
+        const dateTo = prev && prev.date_to ? String(prev.date_to) : (isAnnual ? `${purchaseYear}-12-31` : "");
+        return {
+          purchase_discount_id: Number(d.id),
+          name: d.name,
+          condition_type: prev && (prev.condition_type === "days" || prev.condition_type === "qty")
+            ? prev.condition_type
+            : defaultConditionType,
+          condition_value: prev && prev.condition_value !== undefined && prev.condition_value !== null
+            ? Number(prev.condition_value)
+            : "",
+          date_from: dateFrom,
+          date_to: dateTo,
+          date_range: {
+            startDate: dateFrom ? new Date(`${dateFrom}T12:00:00`) : null,
+            endDate: dateTo ? new Date(`${dateTo}T12:00:00`) : null
+          },
+          due_days: prev && prev.due_days ? Number(prev.due_days) : (Number(this.purchase.payment_due_days) || 0),
+          type: prev && prev.type === "percentage" ? "percentage" : "fixed",
+          value: prev ? (Number(prev.value) || 0) : 0
+        };
+      });
+    },
+
+    toggleFurtherConditionType(disc) {
+      disc.condition_type = disc.condition_type === "days" ? "qty" : "days";
+    },
+
+    formatPickerDate(dateVal) {
+      if (!dateVal) return "";
+      const d = new Date(dateVal);
+      if (isNaN(d.getTime())) return "";
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    },
+
+    onFurtherDateRangeUpdate(disc, range) {
+      disc.date_from = this.formatPickerDate(range && range.startDate);
+      disc.date_to = this.formatPickerDate(range && range.endDate);
+    },
+
+    clearFurtherDateRange(disc) {
+      disc.date_from = "";
+      disc.date_to = "";
+      disc.date_range = { startDate: null, endDate: null };
+    },
+
+    earlyPaymentTargetDate(earlyByDays) {
+      const baseDate = String(this.purchase.date || "");
+      const dueDays = Number(this.purchase.payment_due_days) || 0;
+      const early = Math.max(Number(earlyByDays) || 0, 0);
+      if (!baseDate || !dueDays) return "-";
+      const effectiveDays = Math.max(0, dueDays - early);
+      const dt = new Date(`${baseDate}T12:00:00`);
+      dt.setDate(dt.getDate() + effectiveDays);
+      return dt.toISOString().slice(0, 10);
+    },
+
+    computeFurtherDiscountAmount(item, grossGrandTotal) {
+      const gross = Math.max(Number(grossGrandTotal) || 0, 0);
+      const val = Math.max(Number(item && item.value) || 0, 0);
+      if (item && item.type === "percentage") {
+        return (gross * Math.min(val, 100)) / 100;
+      }
+      return val;
+    },
+
+    lineGrossGrandTotal(detail) {
+      const quantity = Math.max(Number(detail && detail.quantity) || 0, 0);
+      return this.pricingPreview(detail).netPayable * quantity;
+    },
+
+    lineGrandTotal(detail) {
+      const gross = this.lineGrossGrandTotal(detail);
+      const further = Math.min(Math.max(Number(detail && detail.further_discount_total) || 0, 0), gross);
+      return Math.max(0, gross - further);
+    },
+
     invoicePricePerUnit(detail) {
       const quantity = Number(detail && detail.quantity);
       if (!(quantity > 0)) return 0;
-      const lineTotal = this.pricingPreview(detail).netPayable * quantity;
-      return lineTotal / quantity;
+      return this.lineGrossGrandTotal(detail) / quantity;
+    },
+
+    buildDetailOnInvoiceDiscounts(existingList) {
+      const supplierDiscounts = this.selectedSupplierOnInvoiceDiscounts || [];
+      const existingMap = {};
+      (existingList || []).forEach(item => {
+        const id = Number(item.purchase_discount_id || item.id || 0);
+        if (id > 0) existingMap[id] = item;
+      });
+      const purchaseYear = String(this.purchase.date || new Date().toISOString().slice(0, 10)).slice(0, 4);
+      return supplierDiscounts.map(d => {
+        const prev = existingMap[Number(d.id)];
+        const nameLower = String(d.name || "").toLowerCase();
+        const defaultConditionType =
+          nameLower.includes("early") || nameLower.includes("payment") || nameLower.includes("collection") || nameLower.includes("day")
+            ? "days"
+            : "qty";
+        const isAnnual = nameLower.includes("annual") || nameLower.includes("year");
+        const dateFrom = prev && prev.date_from ? String(prev.date_from) : (isAnnual ? `${purchaseYear}-01-01` : "");
+        const dateTo = prev && prev.date_to ? String(prev.date_to) : (isAnnual ? `${purchaseYear}-12-31` : "");
+        return {
+          purchase_discount_id: Number(d.id),
+          name: d.name,
+          condition_type: prev && (prev.condition_type === "days" || prev.condition_type === "qty")
+            ? prev.condition_type
+            : defaultConditionType,
+          condition_value: prev && prev.condition_value !== undefined && prev.condition_value !== null
+            ? Number(prev.condition_value)
+            : "",
+          date_from: dateFrom,
+          date_to: dateTo,
+          date_range: {
+            startDate: dateFrom ? new Date(`${dateFrom}T12:00:00`) : null,
+            endDate: dateTo ? new Date(`${dateTo}T12:00:00`) : null
+          },
+          due_days: prev && prev.due_days ? Number(prev.due_days) : (Number(this.purchase.payment_due_days) || 0),
+          type: prev && prev.type === "percentage" ? "percentage" : "fixed",
+          value: prev ? (Number(prev.value) || 0) : 0
+        };
+      });
+    },
+
+    toggleFurtherConditionType(disc) {
+      disc.condition_type = disc.condition_type === "days" ? "qty" : "days";
+    },
+
+    formatPickerDate(dateVal) {
+      if (!dateVal) return "";
+      const d = new Date(dateVal);
+      if (isNaN(d.getTime())) return "";
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    },
+
+    onFurtherDateRangeUpdate(disc, range) {
+      disc.date_from = this.formatPickerDate(range && range.startDate);
+      disc.date_to = this.formatPickerDate(range && range.endDate);
+    },
+
+    clearFurtherDateRange(disc) {
+      disc.date_from = "";
+      disc.date_to = "";
+      disc.date_range = { startDate: null, endDate: null };
+    },
+
+    earlyPaymentTargetDate(earlyByDays) {
+      const baseDate = String(this.purchase.date || "");
+      const dueDays = Number(this.purchase.payment_due_days) || 0;
+      const early = Math.max(Number(earlyByDays) || 0, 0);
+      if (!baseDate || !dueDays) return "-";
+      const effectiveDays = Math.max(0, dueDays - early);
+      const dt = new Date(`${baseDate}T12:00:00`);
+      dt.setDate(dt.getDate() + effectiveDays);
+      return dt.toISOString().slice(0, 10);
+    },
+
+    computeOnInvoiceDiscountAmount(item, unitCost) {
+      const rbPrice = Math.max(Number(unitCost) || 0, 0);
+      const val = Math.max(Number(item && item.value) || 0, 0);
+      if (item && item.type === "percentage") {
+        return (rbPrice * Math.min(val, 100)) / 100;
+      }
+      return val;
+    },
+
+    computeTotalOnInvoiceDiscounts(detail, unitCost) {
+      const rbPrice = Math.max(Number(unitCost) || 0, 0);
+      const list = Array.isArray(detail && detail.on_invoice_discounts) ? detail.on_invoice_discounts : [];
+      const sum = list.reduce((total, item) => total + this.computeOnInvoiceDiscountAmount(item, rbPrice), 0);
+      return Math.min(sum, rbPrice);
     },
 
     pricingPreview(detail) {
@@ -1296,9 +2047,12 @@ export default {
       const discountValue = Math.max(Number(detail && detail.discount) || 0, 0);
       const gstRate = Math.max(Number(this.purchase.tax_rate) || 0, 0);
       const withholdingRate = Math.max(Number(this.withholding_tax_rate) || 0, 0);
-      let tradeDiscount = detail && detail.discount_Method == "1"
-        ? (rbPrice * discountValue) / 100
-        : discountValue;
+      const hasOnInvoice = Array.isArray(detail && detail.on_invoice_discounts) && detail.on_invoice_discounts.length > 0;
+      let tradeDiscount = hasOnInvoice
+        ? this.computeTotalOnInvoiceDiscounts(detail, rbPrice)
+        : (detail && detail.discount_Method == "1"
+            ? (rbPrice * discountValue) / 100
+            : discountValue);
       tradeDiscount = Math.min(tradeDiscount, rbPrice);
       const netValue = this.roundUpMoney(rbPrice - tradeDiscount);
       const gstAmount = this.roundUpMoney((rbPrice * gstRate) / 100);
@@ -1325,9 +2079,20 @@ export default {
         : detail.Unit_cost) || 0, 0);
       const discountValue = Math.max(Number(detail.discount) || 0, 0);
       const taxRate = Math.max(Number(this.purchase.tax_rate) || 0, 0);
-      let tradeDiscount = detail.discount_Method == "1"
-        ? (rbPrice * discountValue) / 100
-        : discountValue;
+      const hasOnInvoice = Array.isArray(detail.on_invoice_discounts) && detail.on_invoice_discounts.length > 0;
+      let tradeDiscount;
+      if (hasOnInvoice) {
+        detail.on_invoice_discounts.forEach(item => {
+          item.amount = Number(this.computeOnInvoiceDiscountAmount(item, rbPrice).toFixed(4));
+        });
+        tradeDiscount = this.computeTotalOnInvoiceDiscounts(detail, rbPrice);
+        detail.discount_Method = "2";
+        detail.discount = Number(tradeDiscount.toFixed(2));
+      } else {
+        tradeDiscount = detail.discount_Method == "1"
+          ? (rbPrice * discountValue) / 100
+          : discountValue;
+      }
       tradeDiscount = Math.min(tradeDiscount, rbPrice);
 
       detail.company_rb_price = rbPrice;
@@ -1340,6 +2105,17 @@ export default {
       detail.withholding_tax = this.roundUpMoney(detail.Net_cost * (this.withholding_tax_rate / 100));
       detail.Total_cost = this.roundUpMoney(detail.Net_cost + detail.taxe);
       detail.subtotal = (Number(detail.quantity) || 0) * detail.Total_cost;
+      if (Array.isArray(detail.further_discounts) && detail.further_discounts.length > 0) {
+        const grossGrand = this.roundUpMoney(detail.Total_cost + detail.withholding_tax) * (Number(detail.quantity) || 0);
+        detail.further_discounts.forEach(item => {
+          item.amount = Number(this.computeFurtherDiscountAmount(item, grossGrand).toFixed(4));
+        });
+        const totalFurther = Math.min(
+          detail.further_discounts.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+          grossGrand
+        );
+        this.$set(detail, "further_discount_total", Number(totalFurther.toFixed(2)));
+      }
     },
 
     //-----------------------------------------Calcul Total ------------------------------\\
@@ -1347,10 +2123,12 @@ export default {
       this.total = 0;
       let salesTaxTotal = 0;
       let withholdingTaxTotal = 0;
+      let furtherDiscountTotal = 0;
       for (var i = 0; i < this.details.length; i++) {
         this.recalculatePurchaseDetail(this.details[i]);
         var tax = (Number(this.details[i].taxe) || 0) * this.details[i].quantity;
         var wht = (Number(this.details[i].withholding_tax) || 0) * this.details[i].quantity;
+        furtherDiscountTotal += Math.max(Number(this.details[i].further_discount_total) || 0, 0);
         this.details[i].subtotal = parseFloat(
           this.details[i].quantity * this.details[i].Net_cost + tax
         );
@@ -1364,9 +2142,9 @@ export default {
       );
       this.purchase.TaxNet = this.roundUpMoney(salesTaxTotal);
       this.purchase.withholding_tax = this.roundUpMoney(withholdingTaxTotal);
-      this.GrandTotal = this.roundUpMoney(
+      this.GrandTotal = Math.max(0, this.roundUpMoney(
         total_without_discount + withholdingTaxTotal + (Number(this.purchase.shipping) || 0)
-      );
+      ));
     },
 
     //-----------------------------------Delete Detail Product ------------------------------\\
@@ -1549,6 +2327,30 @@ export default {
   .purchase-detail-dialog {
     width: calc(100% - 32px);
     max-width: 1200px !important;
+  }
+
+  .further-discount-date-picker .vue-daterange-picker {
+    width: 100%;
+    display: block;
+  }
+
+  .further-discount-date-picker .reportrange-text {
+    border: none !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  .further-discount-date-btn {
+    height: 31px;
+    border-color: #ced4da !important;
+    background: #ffffff !important;
+    color: #334155 !important;
+    font-size: 0.82rem;
+    font-weight: 500;
+  }
+
+  .further-discount-date-picker .daterangepicker {
+    z-index: 2050 !important;
   }
 
   .input-with-icon {

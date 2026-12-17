@@ -9,7 +9,7 @@ class PurchaseDetail extends Model
     protected $fillable = [
         'id', 'purchase_id', 'purchase_order_item_id', 'purchase_unit_id', 'quantity', 'gate_pass_quantity',
         'invoice_excess_quantity', 'product_id', 'total', 'product_variant_id',
-        'cost', 'company_rb_price', 'mrp_price', 'TaxNet', 'sales_tax', 'withholding_tax', 'discount', 'discount_method', 'tax_method',
+        'cost', 'company_rb_price', 'mrp_price', 'TaxNet', 'sales_tax', 'withholding_tax', 'discount', 'discount_method', 'on_invoice_discounts', 'further_discounts', 'further_discount_total', 'tax_method',
     ];
 
     protected $casts = [
@@ -29,6 +29,9 @@ class PurchaseDetail extends Model
         'purchase_unit_id' => 'integer',
         'product_id' => 'integer',
         'product_variant_id' => 'integer',
+        'on_invoice_discounts' => 'array',
+        'further_discounts' => 'array',
+        'further_discount_total' => 'double',
     ];
 
     public function purchase()

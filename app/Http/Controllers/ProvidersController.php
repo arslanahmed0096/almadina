@@ -184,6 +184,10 @@ class ProvidersController extends BaseController
             'categories' => Category::whereNull('deleted_at')
                 ->orderBy('name')
                 ->get(['id', 'name']),
+            'discounts' => \App\Models\PurchaseDiscount::whereNull('deleted_at')
+                ->where('status', 'active')
+                ->orderBy('name')
+                ->get(['id', 'name']),
         ]);
     }
 
@@ -208,6 +212,10 @@ class ProvidersController extends BaseController
             ],
             'category_credit_days' => 'nullable|array',
             'category_credit_days.*' => 'nullable|integer|in:5,10,15,20,30',
+            'on_invoice_discount_ids' => 'nullable|array',
+            'on_invoice_discount_ids.*' => 'integer',
+            'further_discount_ids' => 'nullable|array',
+            'further_discount_ids.*' => 'integer',
         ]);
         $taxStatus = $validated['tax_status'] ?? 'non_gst';
 
@@ -237,6 +245,12 @@ class ProvidersController extends BaseController
                 (int) ($validated['credit_days'] ?? 15)
             ));
 
+            $this->syncSupplierDiscounts(
+                (int) $provider->id,
+                is_array($request->input('on_invoice_discount_ids')) ? $request->input('on_invoice_discount_ids') : [],
+                is_array($request->input('further_discount_ids')) ? $request->input('further_discount_ids') : []
+            );
+
             return $provider->load('categories:id,name');
         });
 
@@ -258,12 +272,16 @@ class ProvidersController extends BaseController
             ->where('deleted_at', '=', null)
             ->findOrFail($id);
 
+        $supplierDiscounts = $this->loadSupplierDiscounts((int) $provider->id);
+
         return response()->json([
             'provider' => $provider,
             'category_ids' => $provider->categories->pluck('id')->values(),
             'category_credit_days' => $provider->categories->mapWithKeys(fn ($category) => [
                 $category->id => $category->pivot->credit_days,
             ]),
+            'on_invoice_discount_ids' => $supplierDiscounts['on_invoice'],
+            'further_discount_ids' => $supplierDiscounts['further_discount'],
         ]);
 
     }
@@ -317,6 +335,10 @@ class ProvidersController extends BaseController
             ],
             'category_credit_days' => 'nullable|array',
             'category_credit_days.*' => 'nullable|integer|in:5,10,15,20,30',
+            'on_invoice_discount_ids' => 'nullable|array',
+            'on_invoice_discount_ids.*' => 'integer',
+            'further_discount_ids' => 'nullable|array',
+            'further_discount_ids.*' => 'integer',
         ]);
         $taxStatus = $validated['tax_status'] ?? 'non_gst';
 
@@ -348,6 +370,14 @@ class ProvidersController extends BaseController
                 $validated['category_credit_days'] ?? [],
                 (int) ($validated['credit_days'] ?? 15)
             ));
+
+            if ($request->has('on_invoice_discount_ids') || $request->has('further_discount_ids')) {
+                $this->syncSupplierDiscounts(
+                    (int) $provider->id,
+                    is_array($request->input('on_invoice_discount_ids')) ? $request->input('on_invoice_discount_ids') : [],
+                    is_array($request->input('further_discount_ids')) ? $request->input('further_discount_ids') : []
+                );
+            }
         });
 
         return response()->json(['success' => true]);
@@ -364,6 +394,72 @@ class ProvidersController extends BaseController
         }
 
         return $payload;
+    }
+
+    private function syncSupplierDiscounts(int $providerId, array $onInvoiceIds, array $furtherIds): void
+    {
+        DB::table('supplier_category_discounts')->where('provider_id', $providerId)->delete();
+
+        $validDiscountIds = \App\Models\PurchaseDiscount::whereNull('deleted_at')
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->flip()
+            ->all();
+
+        $onInvoiceClean = array_values(array_unique(array_map('intval', $onInvoiceIds)));
+        $furtherClean = array_values(array_diff(
+            array_unique(array_map('intval', $furtherIds)),
+            $onInvoiceClean
+        ));
+
+        $now = now();
+        $rows = [];
+        $buckets = [
+            'on_invoice' => $onInvoiceClean,
+            'further_discount' => $furtherClean,
+        ];
+
+        foreach ($buckets as $type => $ids) {
+            foreach ($ids as $discId) {
+                if (! isset($validDiscountIds[$discId])) {
+                    continue;
+                }
+                $rows[] = [
+                    'provider_id' => $providerId,
+                    'category_id' => 0,
+                    'purchase_discount_id' => $discId,
+                    'discount_type' => $type,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+        }
+
+        if (! empty($rows)) {
+            DB::table('supplier_category_discounts')->insert($rows);
+        }
+    }
+
+    private function loadSupplierDiscounts(int $providerId): array
+    {
+        $rows = DB::table('supplier_category_discounts')
+            ->where('provider_id', $providerId)
+            ->get(['purchase_discount_id', 'discount_type']);
+
+        $onInvoice = [];
+        $further = [];
+        foreach ($rows as $row) {
+            if ($row->discount_type === 'on_invoice') {
+                $onInvoice[] = (int) $row->purchase_discount_id;
+            } elseif ($row->discount_type === 'further_discount') {
+                $further[] = (int) $row->purchase_discount_id;
+            }
+        }
+
+        return [
+            'on_invoice' => array_values(array_unique($onInvoice)),
+            'further_discount' => array_values(array_unique($further)),
+        ];
     }
 
     // ----------- Remdeleteove Provider-------\\

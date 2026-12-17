@@ -1064,6 +1064,15 @@ const baseRoutes = [
                                 "./views/app/pages/purchases/purchase_discounts"
                             )
                     },
+                    {
+                        name: "further_discount_reminders",
+                        path: "further-discount-reminders",
+                        component: () =>
+                            import(
+                                /* webpackChunkName: "further_discount_reminders" */
+                                "./views/app/pages/purchases/further_discount_reminders"
+                            )
+                    },
 
                     {
                         name: "import_purchases",

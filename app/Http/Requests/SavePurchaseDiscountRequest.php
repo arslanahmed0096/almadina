@@ -25,11 +25,9 @@ class SavePurchaseDiscountRequest extends FormRequest
                 'max:120',
                 Rule::unique('purchase_discounts', 'name')
                     ->ignore($discountId)
-                    ->where(fn ($query) => $query
-                        ->where('category', $this->input('category'))
-                        ->whereNull('deleted_at')),
+                    ->where(fn ($query) => $query->whereNull('deleted_at')),
             ],
-            'category' => ['required', Rule::in(PurchaseDiscount::CATEGORIES)],
+            'category' => ['nullable', 'string', 'max:64'],
             'description' => ['nullable', 'string', 'max:2000'],
             'status' => ['required', Rule::in(PurchaseDiscount::STATUSES)],
         ];
@@ -38,7 +36,7 @@ class SavePurchaseDiscountRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'name.unique' => 'A discount with this name already exists in the selected category.',
+            'name.unique' => 'A discount with this name already exists.',
         ];
     }
 

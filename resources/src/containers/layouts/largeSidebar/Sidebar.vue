@@ -1140,6 +1140,13 @@
             </router-link>
           </li>
 
+          <li class="nav-item" v-if="currentUserPermissions && currentUserPermissions.includes('further_discount_reminders')">
+            <router-link class to="/app/purchases/further-discount-reminders">
+              <lucide-icon class="nav-icon" name="bell" />
+              <span class="item-name">Discount Reminders</span>
+            </router-link>
+          </li>
+
           <li
             class="nav-item"
             v-if="currentUserPermissions && (currentUserPermissions.includes('payment_purchases_view') || currentUserPermissions.includes('payment_purchases_add'))"

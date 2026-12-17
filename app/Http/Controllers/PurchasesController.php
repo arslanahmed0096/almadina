@@ -430,6 +430,9 @@ class PurchasesController extends BaseController
             foreach ($data as $key => $value) {
                 $unit = Unit::where('id', $value['purchase_unit_id'])->first();
                 $lineMapping = $lineMappings[$key] ?? [];
+                $sanitizedOnInvoice = $this->sanitizeOnInvoiceDiscounts($value['on_invoice_discounts'] ?? null);
+                $sanitizedFurther = $this->sanitizeOnInvoiceDiscounts($value['further_discounts'] ?? null);
+                $furtherDiscountTotal = max(0.0, (float) ($value['further_discount_total'] ?? 0));
                 $orderDetails[] = [
                     'purchase_id' => $order->id,
                     'purchase_order_item_id' => $lineMapping['purchase_order_item_id'] ?? null,
@@ -446,6 +449,9 @@ class PurchasesController extends BaseController
                     'tax_method' => $value['tax_method'],
                     'discount' => $value['discount'],
                     'discount_method' => $value['discount_Method'],
+                    'on_invoice_discounts' => $sanitizedOnInvoice !== null ? json_encode($sanitizedOnInvoice) : null,
+                    'further_discounts' => $sanitizedFurther !== null ? json_encode($sanitizedFurther) : null,
+                    'further_discount_total' => round($furtherDiscountTotal, 2),
                     'product_id' => $value['product_id'],
                     'product_variant_id' => $value['product_variant_id'],
                     'total' => $value['subtotal'],
@@ -459,6 +465,7 @@ class PurchasesController extends BaseController
                 }
             }
             PurchaseDetail::insert($orderDetails);
+            $this->syncPurchaseDiscountUsages($order);
             app(\App\Services\SupplierCreditTermsService::class)->syncPurchase($order);
             if ($purchaseOrder) {
                 app(\App\Services\Procurement\PurchaseOrderProgressService::class)
@@ -882,8 +889,14 @@ class PurchasesController extends BaseController
                         $orderDetails['sales_tax'] = $prod_detail['taxe'] ?? 0;
                         $orderDetails['withholding_tax'] = $prod_detail['withholding_tax'] ?? 0;
                         $orderDetails['tax_method'] = $prod_detail['tax_method'];
+                        $sanitizedOnInvoice = $this->sanitizeOnInvoiceDiscounts($prod_detail['on_invoice_discounts'] ?? null);
+                        $sanitizedFurther = $this->sanitizeOnInvoiceDiscounts($prod_detail['further_discounts'] ?? null);
+                        $furtherDiscountTotal = max(0.0, (float) ($prod_detail['further_discount_total'] ?? 0));
                         $orderDetails['discount'] = $prod_detail['discount'];
                         $orderDetails['discount_method'] = $prod_detail['discount_Method'];
+                        $orderDetails['on_invoice_discounts'] = $sanitizedOnInvoice;
+                        $orderDetails['further_discounts'] = $sanitizedFurther;
+                        $orderDetails['further_discount_total'] = round($furtherDiscountTotal, 2);
                         $orderDetails['quantity'] = $prod_detail['quantity'];
                         $orderDetails['product_id'] = $prod_detail['product_id'];
                         $orderDetails['product_variant_id'] = $prod_detail['product_variant_id'];
@@ -893,7 +906,10 @@ class PurchasesController extends BaseController
                         if (! in_array($prod_detail['id'], $old_products_id)) {
                             PurchaseDetail::Create($orderDetails);
                         } else {
-                            PurchaseDetail::where('id', $prod_detail['id'])->update($orderDetails);
+                            $updateRow = $orderDetails;
+                            $updateRow['on_invoice_discounts'] = $sanitizedOnInvoice !== null ? json_encode($sanitizedOnInvoice) : null;
+                            $updateRow['further_discounts'] = $sanitizedFurther !== null ? json_encode($sanitizedFurther) : null;
+                            PurchaseDetail::where('id', $prod_detail['id'])->update($updateRow);
                         }
                     }
                 }
@@ -925,6 +941,7 @@ class PurchasesController extends BaseController
                     'GrandTotal' => $request['GrandTotal'],
                     'payment_statut' => $payment_statut,
                 ]);
+                $this->syncPurchaseDiscountUsages($current_Purchase);
                 app(\App\Services\SupplierCreditTermsService::class)->syncPurchase($current_Purchase);
 
                 // Pharmacy: re-apply batches to the now-persisted PurchaseDetail rows.
@@ -1430,6 +1447,9 @@ class PurchasesController extends BaseController
             $data['Unit_cost'] = $detail->cost;
             $data['discount'] = $detail->discount;
             $data['discount_method'] = (string) $detail->discount_method;
+            $data['on_invoice_discounts'] = is_array($detail->on_invoice_discounts) ? $detail->on_invoice_discounts : [];
+            $data['further_discounts'] = is_array($detail->further_discounts) ? $detail->further_discounts : [];
+            $data['further_discount_total'] = (float) ($detail->further_discount_total ?? 0);
             $data['tax_rate'] = (float) $detail->TaxNet;
             $data['gst_tax'] = $lineTaxes['gst_amount'];
             $data['gst_rate'] = $lineTaxes['gst_rate'];
@@ -1466,6 +1486,11 @@ class PurchasesController extends BaseController
 
             $details[] = $data;
         }
+
+        $purchase_data['further_discount_total'] = round(
+            collect($details)->sum(fn ($item) => (float) ($item['further_discount_total'] ?? 0)),
+            2
+        );
 
         $company = Setting::where('deleted_at', '=', null)->first();
 
@@ -1911,6 +1936,7 @@ class PurchasesController extends BaseController
 
         $suppliers = Provider::where('deleted_at', '=', null)
             ->get(['id', 'name', 'credit_terms_mode', 'credit_days']);
+        $this->attachSupplierOnInvoiceDiscounts($suppliers);
         $settings = Setting::where('deleted_at', '=', null)->first();
         $managedTaxes = \App\Models\Tax::query()
             ->with(['priceTypes:id,code,name', 'transactionTypes'])
@@ -2114,6 +2140,9 @@ class PurchasesController extends BaseController
                 $data['tax_method'] = $detail->tax_method;
                 $data['discount'] = $detail->discount;
                 $data['discount_Method'] = $detail->discount_method;
+                $data['on_invoice_discounts'] = is_array($detail->on_invoice_discounts) ? $detail->on_invoice_discounts : [];
+                $data['further_discounts'] = is_array($detail->further_discounts) ? $detail->further_discounts : [];
+                $data['further_discount_total'] = (float) ($detail->further_discount_total ?? 0);
 
                 if ($detail->tax_method == '1') {
                     $data['Net_cost'] = $detail->cost - $data['DiscountNet'];
@@ -3162,5 +3191,143 @@ class PurchasesController extends BaseController
             'message' => 'Document deleted successfully',
             'status' => true
         ]);
+    }
+
+    private function attachSupplierOnInvoiceDiscounts($suppliers): void
+    {
+        if (! Schema::hasTable('supplier_category_discounts') || ! Schema::hasTable('purchase_discounts')) {
+            foreach ($suppliers as $supplier) {
+                $supplier->setAttribute('on_invoice_discounts', []);
+                $supplier->setAttribute('further_discounts', []);
+            }
+
+            return;
+        }
+
+        $providerIds = $suppliers->pluck('id')->filter()->values();
+        $rows = $providerIds->isEmpty()
+            ? collect()
+            : DB::table('supplier_category_discounts as scd')
+                ->join('purchase_discounts as pd', 'pd.id', '=', 'scd.purchase_discount_id')
+                ->whereIn('scd.provider_id', $providerIds)
+                ->whereIn('scd.discount_type', ['on_invoice', 'further_discount'])
+                ->where('pd.status', 'active')
+                ->whereNull('pd.deleted_at')
+                ->orderBy('pd.name')
+                ->get(['scd.provider_id', 'scd.discount_type', 'pd.id', 'pd.name'])
+                ->groupBy('provider_id');
+
+        foreach ($suppliers as $supplier) {
+            $supplierRows = $rows->get($supplier->id) ?? collect();
+            $onInvoice = $supplierRows
+                ->where('discount_type', 'on_invoice')
+                ->unique('id')
+                ->map(fn ($row) => [
+                    'id' => (int) $row->id,
+                    'name' => (string) $row->name,
+                ])
+                ->values()
+                ->all();
+            $further = $supplierRows
+                ->where('discount_type', 'further_discount')
+                ->unique('id')
+                ->map(fn ($row) => [
+                    'id' => (int) $row->id,
+                    'name' => (string) $row->name,
+                ])
+                ->values()
+                ->all();
+            $supplier->setAttribute('on_invoice_discounts', $onInvoice);
+            $supplier->setAttribute('further_discounts', $further);
+        }
+    }
+
+    private function sanitizeOnInvoiceDiscounts($items): ?array
+    {
+        if (! is_array($items) || empty($items)) {
+            return null;
+        }
+
+        $clean = [];
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $discountId = (int) ($item['purchase_discount_id'] ?? $item['id'] ?? 0);
+            if ($discountId <= 0) {
+                continue;
+            }
+            $type = strtolower((string) ($item['type'] ?? 'fixed')) === 'percentage' ? 'percentage' : 'fixed';
+            $value = max(0.0, (float) ($item['value'] ?? 0));
+            $amount = max(0.0, (float) ($item['amount'] ?? 0));
+            $entry = [
+                'purchase_discount_id' => $discountId,
+                'name' => (string) ($item['name'] ?? ''),
+                'type' => $type,
+                'value' => round($value, 4),
+                'amount' => round($amount, 4),
+            ];
+            if (isset($item['condition_type']) && in_array($item['condition_type'], ['qty', 'days'], true)) {
+                $entry['condition_type'] = $item['condition_type'];
+                $entry['condition_value'] = isset($item['condition_value']) && $item['condition_value'] !== '' && $item['condition_value'] !== null
+                    ? max(0.0, (float) $item['condition_value'])
+                    : null;
+                $entry['date_from'] = ! empty($item['date_from']) ? substr((string) $item['date_from'], 0, 10) : null;
+                $entry['date_to'] = ! empty($item['date_to']) ? substr((string) $item['date_to'], 0, 10) : null;
+                $entry['due_days'] = isset($item['due_days']) && $item['due_days'] !== '' && $item['due_days'] !== null
+                    ? max(0, (int) $item['due_days'])
+                    : null;
+            }
+            $clean[] = $entry;
+        }
+
+        return empty($clean) ? null : $clean;
+    }
+
+    private function syncPurchaseDiscountUsages(Purchase $purchase): void
+    {
+        if (! Schema::hasTable('purchase_discount_usages')) {
+            return;
+        }
+
+        DB::table('purchase_discount_usages')
+            ->where('purchase_id', $purchase->id)
+            ->delete();
+
+        $details = PurchaseDetail::where('purchase_id', $purchase->id)->get(['id', 'on_invoice_discounts', 'further_discounts']);
+        $now = now();
+        $rows = [];
+        $hasExtraCols = Schema::hasColumn('purchase_discount_usages', 'discount_type');
+
+        foreach ($details as $detail) {
+            $entries = array_merge(
+                is_array($detail->on_invoice_discounts) ? $detail->on_invoice_discounts : [],
+                is_array($detail->further_discounts) ? $detail->further_discounts : []
+            );
+            foreach ($entries as $entry) {
+                $discountId = (int) ($entry['purchase_discount_id'] ?? 0);
+                $val = (float) ($entry['value'] ?? 0);
+                if ($discountId <= 0 || $val <= 0) {
+                    continue;
+                }
+                $row = [
+                    'purchase_discount_id' => $discountId,
+                    'purchase_id' => $purchase->id,
+                    'purchase_detail_id' => $detail->id,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+                if ($hasExtraCols) {
+                    $row['discount_type'] = $entry['type'] ?? 'fixed';
+                    $row['discount_value'] = (float) ($entry['value'] ?? 0);
+                    $row['discount_amount'] = (float) ($entry['amount'] ?? 0);
+                }
+                $rows[] = $row;
+            }
+        }
+
+        if (! empty($rows)) {
+            DB::table('purchase_discount_usages')->insert($rows);
+        }
     }
 }

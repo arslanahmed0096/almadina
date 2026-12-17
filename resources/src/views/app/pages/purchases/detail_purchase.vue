@@ -471,12 +471,15 @@
             </div>
           </div>
 
-          <!-- Summary Section -->
-          <table class="invoice-summary-wrapper">
-            <tr>
-              <td class="invoice-summary-spacer"></td>
-              <td class="invoice-summary-cell">
-                <table class="invoice-summary-table">
+          <!-- Summary Section (3-Column Split: Purchase Summary | On-Invoice Discounts | Further Discounts) -->
+          <b-row class="mt-3 mb-2">
+            <!-- Section 1: Purchase Summary -->
+            <b-col lg="4" md="4" sm="12" class="mb-3 mb-md-0">
+              <div class="p-3 rounded border h-100" style="border-color: #e2e8f0 !important; background: #ffffff;">
+                <h6 class="font-weight-bold mb-2 pb-2 border-bottom" style="color: #1e293b; font-size: 0.9rem;">
+                  Purchase Summary
+                </h6>
+                <table class="invoice-summary-table" style="width: 100%;">
                   <tr class="invoice-summary-row">
                     <td class="invoice-summary-label">Total Quantity:</td>
                     <td class="invoice-summary-value">{{ formatNumber(totalQuantity, 2) }}</td>
@@ -536,9 +539,73 @@
                     <td class="invoice-summary-due-value">{{ formatPriceWithSymbol(currentUser.currency, purchase.due, 2) }}</td>
                   </tr>
                 </table>
-              </td>
-            </tr>
-          </table>
+              </div>
+            </b-col>
+
+            <!-- Section 2: On-Invoice Discounts -->
+            <b-col lg="4" md="4" sm="12" class="mb-3 mb-md-0">
+              <div class="p-3 rounded border h-100 d-flex flex-column" style="border-color: #e2e8f0 !important; background: #ffffff;">
+                <h6 class="font-weight-bold mb-2 pb-2 border-bottom" style="color: #1e293b; font-size: 0.9rem;">
+                  On-Invoice Discounts
+                </h6>
+                <div class="flex-grow-1">
+                  <div v-if="!onInvoiceDiscountBreakdown.length" class="text-muted small py-3 text-center">
+                    No on-invoice discounts applied.
+                  </div>
+                  <table v-else class="invoice-summary-table" style="width: 100%;">
+                    <tr v-for="(item, idx) in onInvoiceDiscountBreakdown" :key="'oi-det-' + idx" :class="idx % 2 === 0 ? 'invoice-summary-row' : 'invoice-summary-row-alt'">
+                      <td class="invoice-summary-label">{{ item.name }}:</td>
+                      <td class="invoice-summary-value font-weight-bold">{{ formatPriceWithSymbol(currentUser.currency, item.amount, 2) }}</td>
+                    </tr>
+                  </table>
+                </div>
+                <table class="invoice-summary-table mt-2 border-top" style="width: 100%;">
+                  <tr class="invoice-summary-row">
+                    <td class="invoice-summary-label font-weight-bold" style="color: #1e293b;">Total On-Invoice Discount:</td>
+                    <td class="invoice-summary-value font-weight-bold text-primary">{{ formatPriceWithSymbol(currentUser.currency, purchaseSummary.totalTradeDiscount, 2) }}</td>
+                  </tr>
+                </table>
+              </div>
+            </b-col>
+
+            <!-- Section 3: Further Discounts (Receivable) -->
+            <b-col lg="4" md="4" sm="12">
+              <div class="p-3 rounded border h-100 d-flex flex-column" style="border-color: #e2e8f0 !important; background: #ffffff;">
+                <h6 class="font-weight-bold mb-2 pb-2 border-bottom" style="color: #1e293b; font-size: 0.9rem;">
+                  Further Discounts (Receivable)
+                </h6>
+                <div class="flex-grow-1">
+                  <div v-if="!furtherDiscountBreakdown.length" class="text-muted small py-3 text-center">
+                    No further discounts applied.
+                  </div>
+                  <table v-else class="invoice-summary-table" style="width: 100%;">
+                    <tr v-for="(item, idx) in furtherDiscountBreakdown" :key="'fd-det-' + idx" :class="idx % 2 === 0 ? 'invoice-summary-row' : 'invoice-summary-row-alt'">
+                      <td class="invoice-summary-label">
+                        <div>{{ item.name }}</div>
+                        <small v-if="item.conditionLabel" class="text-muted d-block" style="font-weight: 400;">{{ item.conditionLabel }}</small>
+                      </td>
+                      <td class="invoice-summary-value font-weight-bold text-primary align-middle">{{ formatPriceWithSymbol(currentUser.currency, item.amount, 2) }}</td>
+                    </tr>
+                  </table>
+                </div>
+                <table class="invoice-summary-table mt-2 border-top" style="width: 100%;">
+                  <tr class="invoice-summary-row">
+                    <td class="invoice-summary-label font-weight-bold text-primary">Pending Further Discount:</td>
+                    <td class="invoice-summary-value font-weight-bold text-primary">{{ formatPriceWithSymbol(currentUser.currency, totalFurtherDiscount, 2) }}</td>
+                  </tr>
+                  <tr class="invoice-summary-row-alt">
+                    <td class="invoice-summary-label font-weight-bold text-success">After Further Discount:</td>
+                    <td class="invoice-summary-value font-weight-bold" :class="totalFurtherDiscount > 0 ? 'text-success' : 'text-muted'">
+                      <template v-if="totalFurtherDiscount > 0">
+                        {{ formatPriceWithSymbol(currentUser.currency, Math.max(0, (Number(purchase.GrandTotal) || 0) - totalFurtherDiscount), 2) }}
+                      </template>
+                      <template v-else>—</template>
+                    </td>
+                  </tr>
+                </table>
+              </div>
+            </b-col>
+          </b-row>
 
           <!-- Footer -->
           <div class="invoice-footer">
@@ -611,6 +678,73 @@ export default {
     },
     otherTaxSummary() {
       return (this.tax_summary || []).filter(tax => !["GST", "WHT"].includes(String(tax.code || "").toUpperCase()));
+    },
+    onInvoiceDiscountBreakdown() {
+      const map = {};
+      (this.details || []).forEach(detail => {
+        const qty = Math.max(Number(detail && detail.quantity) || 0, 0);
+        const list = Array.isArray(detail && detail.on_invoice_discounts) ? detail.on_invoice_discounts : [];
+        if (list.length > 0) {
+          list.forEach(item => {
+            const perUnit = Math.max(Number(item && item.amount) || 0, 0);
+            const total = perUnit * qty;
+            if (total <= 0) return;
+            const key = String(item.name || "On-Invoice Discount");
+            if (!map[key]) map[key] = { name: key, amount: 0 };
+            map[key].amount += total;
+          });
+        } else if ((Number(detail && detail.DiscountNet) || 0) * qty > 0) {
+          const key = "Trade Discount";
+          if (!map[key]) map[key] = { name: key, amount: 0 };
+          map[key].amount += (Number(detail.DiscountNet) || 0) * qty;
+        }
+      });
+      return Object.values(map);
+    },
+    furtherDiscountBreakdown() {
+      const map = {};
+      (this.details || []).forEach(detail => {
+        const list = Array.isArray(detail && detail.further_discounts) ? detail.further_discounts : [];
+        list.forEach(item => {
+          const amt = Math.max(Number(item && item.amount) || 0, 0);
+          if (amt <= 0) return;
+          const parts = [];
+          const hasCondVal = item.condition_value !== null && item.condition_value !== undefined && item.condition_value !== "" && Number(item.condition_value) > 0;
+          if (item.condition_type === "days") {
+            const dueDays = Number(item.due_days || this.purchase.payment_due_days || 0);
+            if (hasCondVal) {
+              parts.push(`Early ${item.condition_value}d (Due ${dueDays}d)`);
+            } else if (dueDays > 0) {
+              parts.push(`Due ${dueDays}d`);
+            }
+          } else {
+            if (hasCondVal) parts.push(`${item.condition_value} Qty`);
+            if (item.date_from && item.date_to) {
+              parts.push(`${item.date_from} to ${item.date_to}`);
+            } else if (item.date_from) {
+              parts.push(`From ${item.date_from}`);
+            } else if (item.date_to) {
+              parts.push(`Until ${item.date_to}`);
+            }
+          }
+          const condLabel = parts.join(" · ");
+          const key = `${item.name || "Further Discount"}|${condLabel}`;
+          if (!map[key]) {
+            map[key] = {
+              name: String(item.name || "Further Discount"),
+              conditionLabel: condLabel,
+              amount: 0
+            };
+          }
+          map[key].amount += amt;
+        });
+      });
+      return Object.values(map);
+    },
+    totalFurtherDiscount() {
+      const fromPurchase = Number(this.purchase && this.purchase.further_discount_total);
+      if (Number.isFinite(fromPurchase) && fromPurchase > 0) return fromPurchase;
+      return (this.details || []).reduce((sum, d) => sum + Math.max(Number(d && d.further_discount_total) || 0, 0), 0);
     },
   },
   metaInfo: {

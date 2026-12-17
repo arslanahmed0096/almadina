@@ -1392,6 +1392,7 @@ export default {
       focused: false,
       timer:null,
       search_input:'',
+      productsLoading: false,
       product_filter:[],
 
       paymentProcessing: false,
@@ -2790,18 +2791,20 @@ export default {
             clearTimeout(this.timer);
             this.timer = null;
       }
-      if (this.search_input.length < 2) {
+      const query = String(this.search_input || '').trim();
+      if (query.length < 2) {
         return this.product_filter= [];
       }
       if (this.sale.warehouse_id != "" &&  this.sale.warehouse_id != null) {
+        if (this.productsLoading) return;
         this.timer = setTimeout(() => {
 
-          let barcode = this.search_input.trim();
+          let barcode = query;
           let weight = null;
           // Check if the barcode is from a weighing scale (13 digits)
           if (barcode.length === 13 && !isNaN(barcode)) {
             // Find the product by product code
-            let product = this.products.find(prod => prod.code === barcode);
+            let product = this.products.find(prod => String(prod.code || '') === barcode);
             if (product) {
               this.SearchProduct(product, weight);
               return;
@@ -2809,7 +2812,7 @@ export default {
 
               let productCode = barcode.substring(0, 7); // First 7 digits → Product Code
               let weight = parseFloat(barcode.substring(7, 12)) / 1000; // Convert weight (grams to kg)
-              let product = this.products.find(prod => prod.code === productCode);
+              let product = this.products.find(prod => String(prod.code || '') === productCode);
               if (product) {
                 product.quantity = weight; // Assign weight to product
                 this.SearchProduct(product, weight);
@@ -2821,31 +2824,28 @@ export default {
             this.search_input= '';
             this.$refs.product_autocomplete.value = "";
             this.product_filter = [];
+            return;
           }
-          // else{
-          //   //  No product found - Display Error Alert
-          //   this.makeToast("danger", "Invalid product code scanned", this.$t("Error"));
-          //   this.search_input= '';
-          //   this.$refs.product_autocomplete.value = "";
-          //   this.product_filter = [];
 
-          // }
-          
-          
           // Regular product search (for non-weighing scale barcodes)
-          const product_filter = this.products.filter(product => product.code === this.search_input || product.barcode.includes(this.search_input));
-              if(product_filter.length === 1){
-                this.SearchProduct(product_filter[0], weight);
-              }else {
-                this.product_filter=  this.products.filter(product => {
-                  return (
-                    product.name.toLowerCase().includes(this.search_input.toLowerCase()) ||
-                    product.code.toLowerCase().includes(this.search_input.toLowerCase()) ||
-                    product.barcode.toLowerCase().includes(this.search_input.toLowerCase())
-                    );
-                });
-            }
-        }, 800);
+          const q = query.toLowerCase();
+          const exactMatches = this.products.filter(product => {
+            const code = String(product.code || '');
+            const bcode = String(product.barcode || '');
+            return code === query || (bcode && bcode === query);
+          });
+          if (exactMatches.length === 1) {
+            this.SearchProduct(exactMatches[0], weight);
+          } else {
+            this.product_filter = this.products.filter(product => {
+              const name = String(product.name || '').toLowerCase();
+              const code = String(product.code || '').toLowerCase();
+              const bcode = String(product.barcode || '').toLowerCase();
+              const altModel = String(product.alt_model_number || '').toLowerCase();
+              return name.includes(q) || code.includes(q) || bcode.includes(q) || altModel.includes(q);
+            });
+          }
+        }, 300);
       } else {
         this.makeToast(
           "warning",
@@ -3233,22 +3233,27 @@ export default {
     },
 
     Get_Products_By_Warehouse(id) {
+      if (!id) return;
+      this.productsLoading = true;
       // Start the progress bar.
-        NProgress.start();
-        NProgress.set(0.1);
+      NProgress.start();
+      NProgress.set(0.1);
       const isOrder = this.sale.transaction_type === 'order';
       const query = "?stock=" + (isOrder ? 0 : 1)
         + "&include_out_of_stock=" + (isOrder ? 1 : 0)
         + "&is_sale=1&product_service=1&product_combo=1";
       axios
         .get("get_Products_by_warehouse/" + id + query)
-         .then(response => {
-            this.products = response.data;
-             NProgress.done();
-
-            })
-          .catch(error => {
-          });
+        .then(response => {
+          this.products = Array.isArray(response.data) ? response.data : [];
+          this.productsLoading = false;
+          NProgress.done();
+          if (String(this.search_input || '').trim().length >= 2) this.search();
+        })
+        .catch(() => {
+          this.productsLoading = false;
+          NProgress.done();
+        });
     },
 
     //----------------------------------------- Add Product to order list -------------------------\\

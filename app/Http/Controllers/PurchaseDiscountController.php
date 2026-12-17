@@ -55,12 +55,110 @@ class PurchaseDiscountController extends Controller
     public function store(SavePurchaseDiscountRequest $request)
     {
         $this->permit($request, 'purchase_discounts.create');
-        $discount = PurchaseDiscount::create($request->validated());
+        $data = $request->validated();
+        $data['category'] = $data['category'] ?? null;
+        $discount = PurchaseDiscount::create($data);
 
         return response()->json([
             'message' => 'Purchase discount created successfully.',
             'discount' => $this->serialize($discount->loadCount('transactionUsages')),
         ], 201);
+    }
+
+    public function import(Request $request)
+    {
+        $this->permit($request, 'purchase_discounts.create');
+
+        $request->validate([
+            'file' => ['required', 'file', 'mimes:xlsx,xls,csv,txt', 'max:5120'],
+        ]);
+
+        $file = $request->file('file');
+        try {
+            $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($file->getRealPath());
+            $rows = $spreadsheet->getActiveSheet()->toArray(null, true, true, false);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => 'Unable to read the uploaded Excel file. Please upload a valid .xlsx, .xls, or .csv file.',
+            ], 422);
+        }
+
+        if (empty($rows)) {
+            return response()->json(['message' => 'The uploaded file is empty.'], 422);
+        }
+
+        // Detect header row (Name mandatory, Description optional)
+        $firstRow = array_map(fn ($v) => strtolower(trim((string) $v)), $rows[0]);
+        $nameCol = null;
+        $descCol = null;
+        $startIndex = 0;
+
+        foreach ($firstRow as $idx => $header) {
+            if ($nameCol === null && in_array($header, ['name', 'discount name', 'discount_name', 'title'], true)) {
+                $nameCol = $idx;
+            } elseif ($descCol === null && in_array($header, ['description', 'desc', 'notes', 'details'], true)) {
+                $descCol = $idx;
+            }
+        }
+
+        if ($nameCol !== null) {
+            $startIndex = 1;
+        } else {
+            // Assume column 0 = Name, column 1 = Description if no header row matched
+            $nameCol = 0;
+            $descCol = 1;
+        }
+
+        $imported = 0;
+        $skipped = 0;
+        $errors = [];
+
+        $existingNames = PurchaseDiscount::whereNull('deleted_at')
+            ->pluck('name')
+            ->map(fn ($n) => mb_strtolower(trim((string) $n)))
+            ->flip()
+            ->all();
+
+        for ($i = $startIndex; $i < count($rows); $i++) {
+            $row = $rows[$i];
+            $rawName = trim((string) ($row[$nameCol] ?? ''));
+            $rawDesc = $descCol !== null ? trim((string) ($row[$descCol] ?? '')) : '';
+
+            // Skip completely blank rows
+            if ($rawName === '' && $rawDesc === '') {
+                continue;
+            }
+
+            if ($rawName === '') {
+                $errors[] = 'Row ' . ($i + 1) . ': Name is required.';
+                continue;
+            }
+
+            $cleanName = mb_substr(preg_replace('/\s+/', ' ', $rawName), 0, 120);
+            $key = mb_strtolower($cleanName);
+
+            if (isset($existingNames[$key])) {
+                $skipped++;
+                continue;
+            }
+
+            PurchaseDiscount::create([
+                'name' => $cleanName,
+                'category' => null,
+                'description' => $rawDesc !== '' ? mb_substr($rawDesc, 0, 2000) : null,
+                'status' => 'active',
+            ]);
+            $existingNames[$key] = true;
+            $imported++;
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => "Import completed: {$imported} added, {$skipped} duplicate(s) skipped" . (count($errors) ? ', ' . count($errors) . ' row(s) with errors.' : '.'),
+            'imported' => $imported,
+            'skipped' => $skipped,
+            'errors' => array_slice($errors, 0, 20),
+        ]);
     }
 
     public function show(Request $request, PurchaseDiscount $purchaseDiscount)

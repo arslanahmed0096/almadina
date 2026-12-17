@@ -64,7 +64,7 @@
     </div>
 
 
-    <script src="/js/main.min.js?v=5.6&v={{ time() }}"></script>
+    <script src="/js/main.min.js?v={{ @filemtime(public_path('js/main.min.js')) ?: time() }}"></script>
 
     {{-- PWA: register service worker. Silently no-ops on unsupported browsers, http (non-localhost),
          or if registration fails. Does not block app boot. --}}

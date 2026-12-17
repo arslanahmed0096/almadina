@@ -2515,6 +2515,19 @@
                                 <span class="checkmark"></span>
                               </label>
                             </b-col>
+                            <!-- Further Discount Reminders -->
+                            <b-col md="6">
+                              <label class="checkbox checkbox-outline-primary">
+                                <input
+                                  type="checkbox"
+                                  checked
+                                  v-model="permissions"
+                                  value="further_discount_reminders"
+                                >
+                                <span>Further Discount Reminders</span>
+                                <span class="checkmark"></span>
+                              </label>
+                            </b-col>
                             <!--Suppliers ADD -->
                             <b-col md="6">
                               <label class="checkbox checkbox-outline-primary">

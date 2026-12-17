@@ -948,6 +948,221 @@
           </b-col>
         </b-row>
 
+        <!-- Table: Further Discount Reminders (Permission-Gated) -->
+        <b-row
+          v-else-if="sectionId === 'table_further_discount_reminders' && canViewFurtherDiscountReminders"
+          :key="sectionId"
+          class="mb-3"
+        >
+          <b-col cols="12">
+            <div class="table-card">
+              <div class="table-card-header d-flex flex-wrap align-items-center justify-content-between" style="gap: 10px;">
+                <div class="d-flex flex-wrap align-items-center" style="gap: 8px;">
+                  <h4 class="table-card-title mb-0">
+                    Further Discount Reminders
+                  </h4>
+                  <span class="badge badge-primary" style="font-size: 0.78rem;">
+                    {{ discountRemindersSummary.total_reminders }} active
+                  </span>
+                  <span v-if="discountRemindersSummary.total_receivable_amount > 0" class="badge badge-success" style="font-size: 0.78rem;">
+                    Receivable: {{ currentUser.currency }} {{ formatNumber(discountRemindersSummary.total_receivable_amount, 2) }}
+                  </span>
+                </div>
+                <a
+                  href="/app/purchases/further-discount-reminders"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="table-card-link"
+                >
+                  View More Details <lucide-icon name="external-link" :size="14" />
+                </a>
+              </div>
+
+              <div class="table-card-body">
+                <!-- Search & Filter Bar Above Table -->
+                <div class="d-flex flex-wrap align-items-center justify-content-between mb-3" style="gap: 10px;">
+                  <div class="d-flex flex-wrap align-items-center" style="gap: 8px; flex: 1 1 380px;">
+                    <b-form-select
+                      v-model="discountRemindersType"
+                      size="sm"
+                      :options="[
+                        { value: 'all', text: 'All Types' },
+                        { value: 'qty', text: 'Qty / Annual Targets' },
+                        { value: 'days', text: 'Early Payment Days' }
+                      ]"
+                      style="max-width: 190px;"
+                      @change="fetchFurtherDiscountReminders(1)"
+                    />
+                    <b-form-input
+                      v-model.trim="discountRemindersSearch"
+                      size="sm"
+                      placeholder="Search model, code, alt code, purchase #, supplier..."
+                      style="max-width: 340px;"
+                      @input="onDiscountRemindersSearchInput"
+                    />
+                    <b-button
+                      v-if="discountRemindersSearch"
+                      size="sm"
+                      variant="outline-secondary"
+                      @click="discountRemindersSearch = ''; fetchFurtherDiscountReminders(1)"
+                    >
+                      Clear
+                    </b-button>
+                  </div>
+
+                  <div class="d-flex align-items-center" style="gap: 8px;">
+                    <span class="small text-muted">Show:</span>
+                    <b-form-select
+                      v-model.number="discountRemindersPerPage"
+                      size="sm"
+                      :options="[
+                        { value: 10, text: '10' },
+                        { value: 20, text: '20' },
+                        { value: 30, text: '30' }
+                      ]"
+                      style="width: 78px;"
+                      @change="fetchFurtherDiscountReminders(1)"
+                    />
+                  </div>
+                </div>
+
+                <div v-if="discountRemindersLoading" class="text-center py-4 text-muted">
+                  <div class="spinner spinner-primary mr-2"></div>
+                  Loading further discount reminders...
+                </div>
+
+                <div v-else class="table-responsive">
+                  <table class="table table-hover table-bordered table-sm mb-0 align-middle">
+                    <thead style="background: #f8f9fc; color: #1f2937;">
+                      <tr>
+                        <th>Purchase &amp; Supplier</th>
+                        <th>Product Model</th>
+                        <th>Code / Alt Code</th>
+                        <th>Further Discount</th>
+                        <th class="text-center">Target / Due</th>
+                        <th class="text-center">Purchased Qty</th>
+                        <th>Remaining to Achieve</th>
+                        <th class="text-right">Pending Discount</th>
+                        <th class="text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-if="!furtherDiscountReminders.length">
+                        <td colspan="9" class="text-center text-muted py-4">
+                          No further discount reminders found.
+                        </td>
+                      </tr>
+                      <tr v-for="item in furtherDiscountReminders" :key="item.key">
+                        <td class="align-middle">
+                          <a
+                            :href="'/app/purchases/detail/' + item.purchase_id"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="font-weight-bold text-primary"
+                          >
+                            {{ item.purchase_ref }}
+                          </a>
+                          <div class="small text-muted">{{ item.purchase_date }}</div>
+                          <div class="small font-weight-bold text-dark">{{ item.supplier_name }}</div>
+                        </td>
+                        <td class="align-middle font-weight-bold text-dark">
+                          {{ item.product_name }}
+                          <div class="small text-muted font-weight-normal">Purchased: {{ formatNumber(item.purchased_qty, 0) }}</div>
+                        </td>
+                        <td class="align-middle" style="white-space: nowrap;">
+                          <div class="small font-weight-bold text-dark">{{ item.product_code || '—' }}</div>
+                          <div v-if="item.alt_model_number" class="small text-primary">{{ item.alt_model_number }}</div>
+                          <div v-else class="small text-muted">—</div>
+                        </td>
+                        <td class="align-middle">
+                          <div class="font-weight-bold text-dark">{{ item.discount_name }}</div>
+                          <div v-if="item.condition_type === 'qty' && (item.date_from || item.date_to)" class="small text-muted">
+                            {{ item.date_from || '...' }} → {{ item.date_to || '...' }}
+                          </div>
+                          <div v-if="item.condition_type === 'days' && item.pay_by_date" class="small text-primary">
+                            Pay by: {{ item.pay_by_date }}
+                          </div>
+                        </td>
+                        <td class="align-middle text-center" style="white-space: nowrap;">
+                          <template v-if="item.condition_type === 'qty'">
+                            <span class="font-weight-bold text-dark">{{ item.target_qty ? formatNumber(item.target_qty, 0) + ' Qty' : '—' }}</span>
+                          </template>
+                          <template v-else>
+                            <div class="font-weight-bold text-dark">Due {{ item.due_days || 0 }}d</div>
+                            <div v-if="item.early_by_days" class="small text-primary">Early {{ item.early_by_days }}d</div>
+                          </template>
+                        </td>
+                        <td class="align-middle text-center">
+                          <div class="font-weight-bold text-dark">{{ formatNumber(item.total_purchased_qty, 0) }}</div>
+                          <div class="small text-muted">Sold: {{ formatNumber(item.sold_qty, 0) }}</div>
+                        </td>
+                        <td class="align-middle" style="min-width: 155px;">
+                          <template v-if="item.condition_type === 'qty'">
+                            <template v-if="item.target_qty">
+                              <div class="d-flex justify-content-between small mb-1">
+                                <span class="font-weight-bold" :class="item.remaining_qty === 0 ? 'text-success' : 'text-dark'">
+                                  {{ item.remaining_qty === 0 ? 'Target Met!' : formatNumber(item.remaining_qty, 0) + ' Qty left' }}
+                                </span>
+                                <span class="text-muted">{{ item.progress_percent }}%</span>
+                              </div>
+                              <b-progress :value="item.progress_percent || 0" :max="100" height="6px" :variant="item.remaining_qty === 0 ? 'success' : 'primary'" />
+                              <div v-if="item.days_remaining !== null" class="small text-muted mt-1">
+                                {{ item.days_remaining >= 0 ? item.days_remaining + ' days left' : Math.abs(item.days_remaining) + ' days overdue' }}
+                              </div>
+                            </template>
+                            <span v-else class="small text-muted">No qty target</span>
+                          </template>
+                          <template v-else>
+                            <div v-if="item.status === 'achieved'" class="small font-weight-bold text-success">Paid</div>
+                            <div v-else-if="item.days_remaining !== null && item.days_remaining >= 0" class="small font-weight-bold" :class="item.days_remaining <= 3 ? 'text-danger' : 'text-warning'">
+                              {{ item.days_remaining }} day(s) left
+                            </div>
+                            <div v-else-if="item.days_remaining !== null" class="small font-weight-bold text-danger">
+                              Missed ({{ Math.abs(item.days_remaining) }}d)
+                            </div>
+                            <span v-else class="small text-muted">—</span>
+                          </template>
+                        </td>
+                        <td class="align-middle text-right font-weight-bold text-primary" style="white-space: nowrap;">
+                          {{ currentUser.currency }} {{ formatNumber(item.discount_amount, 2) }}
+                        </td>
+                        <td class="align-middle text-center">
+                          <span class="badge px-2 py-1" :class="discountReminderBadgeClass(item.status)">
+                            {{ item.status_label }}
+                          </span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- Pagination -->
+                <div
+                  v-if="discountRemindersMeta.total > 0"
+                  class="d-flex flex-wrap align-items-center justify-content-between mt-3"
+                  style="gap: 10px;"
+                >
+                  <div class="small text-muted">
+                    Showing {{ furtherDiscountReminders.length }} of {{ discountRemindersMeta.total }} reminder(s)
+                  </div>
+                  <div class="d-flex justify-content-center flex-grow-1">
+                    <b-pagination
+                      v-if="discountRemindersMeta.total > discountRemindersMeta.per_page"
+                      v-model="discountRemindersMeta.current_page"
+                      :total-rows="discountRemindersMeta.total"
+                      :per-page="discountRemindersMeta.per_page"
+                      size="sm"
+                      class="mb-0"
+                      @change="p => fetchFurtherDiscountReminders(p)"
+                    />
+                  </div>
+                  <div style="min-width: 120px;"></div>
+                </div>
+              </div>
+            </div>
+          </b-col>
+        </b-row>
+
         <!-- Table: Recent Sales -->
         <b-row v-else-if="sectionId === 'table_recent_sales'" :key="sectionId" class="mb-3">
           <b-col cols="12">
@@ -1196,6 +1411,26 @@ export default {
         per_page: 10,
         total: 0
       },
+      furtherDiscountReminders: [],
+      discountRemindersLoading: false,
+      discountRemindersSearch: "",
+      discountRemindersType: "all",
+      discountRemindersPerPage: 10,
+      discountRemindersSearchTimer: null,
+      discountRemindersSummary: {
+        total_reminders: 0,
+        total_receivable_amount: 0,
+        achieved_count: 0,
+        urgent_count: 0,
+        qty_targets_count: 0,
+        early_payment_count: 0
+      },
+      discountRemindersMeta: {
+        current_page: 1,
+        last_page: 1,
+        per_page: 10,
+        total: 0
+      },
       supplierAging: {
         as_of: moment().format("YYYY-MM-DD"),
         range_label: moment().format("YYYY-MM-DD"),
@@ -1324,6 +1559,7 @@ export default {
         "stat_cards_1",
         "stat_cards_2",
         "table_pending_sale_orders",
+        "table_further_discount_reminders",
         "table_supplier_aging",
         "chart_sales_purchases",
         "daily_purchases_returns",
@@ -1509,7 +1745,19 @@ export default {
         const stats2Index = ordered.indexOf("stat_cards_2");
         ordered.splice(stats2Index === -1 ? 0 : stats2Index + 1, 0, pendingOrdersSectionId);
       }
+      const remindersSectionId = "table_further_discount_reminders";
+      if (!saved.includes(remindersSectionId)) {
+        const currentIndex = ordered.indexOf(remindersSectionId);
+        if (currentIndex !== -1) ordered.splice(currentIndex, 1);
+        const pendingIdx = ordered.indexOf("table_pending_sale_orders");
+        ordered.splice(pendingIdx === -1 ? 0 : pendingIdx + 1, 0, remindersSectionId);
+      }
       return ordered.length ? ordered : defaultIds;
+    },
+
+    canViewFurtherDiscountReminders() {
+      const perms = this.currentUserPermissions || [];
+      return perms.includes("further_discount_reminders");
     },
 
     dashboardFontStyle() {
@@ -1616,6 +1864,57 @@ export default {
       this.warehouse_id = value === null || value === undefined || value === "" ? null : Number(value);
       this.all_dashboard_data();
       this.fetchPendingSaleOrders(1);
+      this.fetchFurtherDiscountReminders(1);
+    },
+
+    onDiscountRemindersSearchInput() {
+      if (this.discountRemindersSearchTimer) clearTimeout(this.discountRemindersSearchTimer);
+      this.discountRemindersSearchTimer = setTimeout(() => {
+        this.fetchFurtherDiscountReminders(1);
+      }, 300);
+    },
+
+    discountReminderBadgeClass(status) {
+      if (status === "achieved") return "badge-success";
+      if (status === "urgent") return "badge-warning";
+      if (status === "expired") return "badge-danger";
+      return "badge-info";
+    },
+
+    fetchFurtherDiscountReminders(page = 1) {
+      if (!this.canViewFurtherDiscountReminders) return;
+      this.discountRemindersLoading = true;
+      const params = {
+        page,
+        limit: this.discountRemindersPerPage,
+        condition_type: this.discountRemindersType
+      };
+      if (this.discountRemindersSearch) {
+        params.search = this.discountRemindersSearch;
+      }
+      if (this.warehouse_id !== null && this.warehouse_id !== "" && !isNaN(Number(this.warehouse_id))) {
+        params.warehouse_id = Number(this.warehouse_id);
+      }
+
+      axios
+        .get("further-discount-reminders", { params })
+        .then(res => {
+          const d = res.data || {};
+          this.furtherDiscountReminders = d.reminders || [];
+          this.discountRemindersSummary = d.summary || this.discountRemindersSummary;
+          this.discountRemindersMeta = {
+            current_page: Number(d.currentPage || page),
+            last_page: Number(d.lastPage || 1),
+            per_page: Number(d.perPage || this.discountRemindersPerPage),
+            total: Number(d.totalRows || 0)
+          };
+        })
+        .catch(() => {
+          this.furtherDiscountReminders = [];
+        })
+        .finally(() => {
+          this.discountRemindersLoading = false;
+        });
     },
 
     onPendingOrdersSearchInput() {
@@ -2136,6 +2435,7 @@ export default {
     this.defaultDateRange = range;
     await this.all_dashboard_data();
     this.fetchPendingSaleOrders(1);
+    this.fetchFurtherDiscountReminders(1);
     this.GetMonth();
   }
 };

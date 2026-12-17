@@ -767,7 +767,9 @@ Route::middleware(['auth:api', 'Is_Active', 'allowed.ips', 'request.safety', 'to
     // ------------------------------------------------------------------\\
 
     Route::get('purchase-gate-passes/lookup', 'PurchasesController@gatePassLookup');
+    Route::post('purchase-discounts/import', [PurchaseDiscountController::class, 'import']);
     Route::apiResource('purchase-discounts', PurchaseDiscountController::class);
+    Route::get('further-discount-reminders', [\App\Http\Controllers\FurtherDiscountReminderController::class, 'index']);
     Route::resource('purchases', 'PurchasesController');
 
     // Procurement: physical receipt is posted by Gate Pass; linked Purchases are financial-only.

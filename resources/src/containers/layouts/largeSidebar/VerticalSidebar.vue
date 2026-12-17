@@ -466,6 +466,12 @@
                   <span>Discounts</span>
                 </router-link>
               </li>
+              <li class="submenu-item" v-if="currentUserPermissions && currentUserPermissions.includes('further_discount_reminders')">
+                <router-link to="/app/purchases/further-discount-reminders" class="submenu-link">
+                  <lucide-icon class="submenu-icon" name="bell" />
+                  <span>Discount Reminders</span>
+                </router-link>
+              </li>
               <li class="submenu-item" v-if="currentUserPermissions && (currentUserPermissions.includes('payment_purchases_view') || currentUserPermissions.includes('payment_purchases_add'))">
                 <router-link to="/app/purchases/supplier-payments" class="submenu-link">
                   <lucide-icon class="submenu-icon" name="landmark" />
